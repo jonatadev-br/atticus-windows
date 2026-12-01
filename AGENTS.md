@@ -3,36 +3,43 @@
 ## Projeto
 
 - **Goal:** Converter o atticus-mac (https://github.com/SaarthurR/atticus-mac) para Windows — assistente de voz local, atalho global, overlay, controle de janelas, memória, ditado, agentes.
-- **Fonte estuda:** C:\Users\Acer\ZyvoWork\atticus-windows\source (clone do repo atticus-mac)
-- **Arquitetura fonte:** Atticus.swift (macOS) + atticus.py (cérebro Python CLI) + ui/ (overlay HTML/JS)
-- **Stack definido:** WPF + WebView2 (C#) + atticus.py adaptado para Windows
-- **App:** C:\Users\Acer\ZyvoWork\atticus-windows\app\Atticus.App.csproj (.NET 8.0.428, WPF)
-- **Status:** BUILD OK (0 erros, 10 warnings nullable). App executa, processo "Atticus" aparece no Gerenciador de Tarefas. Janela overlay ainda não visível para o usuário (precisa de WebView2 Runtime + carregar ui.html).
+- **Fonte estuda:** atticus-mac (macOS). Conversão: `app/` (WPF + WebView2, C#) + `atticus.py` adaptado para Windows + `atticus_windows.py` (entry point).
+- **Stack:** WPF + WebView2 (C#) + atticus.py (Python) adaptado para Windows via `windows_compat.py`.
+- **App:** `app/Atticus.App.csproj` (.NET 8.0, WPF, WebView2 1.0.4370.26)
+- **Status:** Build OK no PC do usuário (0 erros, 10 warnings nullable). Processo "Atticus" aparece no Gerenciador de Tarefas. Overlay ainda não visível — precisa de WebView2 Runtime + carregar ui.html.
 
-## Arquivos criados no app/
+## Arquivos do app/ (WPF C#)
 
-- Atticus.App.csproj — projeto WPF + WebView2 (Microsoft.Web.WebView2 1.0.4370.26)
-- MainWindow.xaml — janela overlay transparente, Topmost, AllowsTransparency
-- MainWindow.xaml.cs — WebView2, hotkey global (Ctrl+Alt+Space via RegisterHotKey), IPC postMessage, posicionamento
-- App.xaml.cs — ciclo de vida, NotifyIcon (system tray), MessageOnlyWindow para hotkey global
-- ui/ — cópia dos arquivos HTML/JS/CSS do source (ui.html, settings.html, orbs.js, web.js, etc.)
-- ui.html já adaptado: `window.chrome.webview.postMessage` + listener de `message` no lugar de `webkit.messageHandlers`
+- `Atticus.App.csproj` — projeto WPF + WebView2
+- `MainWindow.xaml` — janela overlay transparente, Topmost, AllowsTransparency
+- `MainWindow.xaml.cs` — WebView2, hotkey global Ctrl+Alt+Space (RegisterHotKey), IPC postMessage, posicionamento
+- `App.xaml.cs` — ciclo de vida, NotifyIcon (system tray), MessageOnlyWindow para hotkey global
+- `ui/` — cópia dos HTML/JS/CSS do source (ui.html, settings.html, orbs.js, web.js, etc.)
 
-## GitHub — situação atual (verificado nesta sessão)
+## Arquivos Python (cérebro, adaptados para Windows)
 
-- Repo `jonatadev-br/atticus-windows` existe no GitHub mas tem APENAS o código fonte original do atticus-mac (macOS): Atticus.swift, atticus.py, ui/, build.sh, etc. = 1 commit.
-- **A conversão para Windows (WPF app/) NÃO está no GitHub.** Está somente local em C:\Users\Acer\ZyvoWork\atticus-windows\app\
-- `source/` é um clone git com origin = jonatadev-br/atticus-windows, working tree limpo, branch diverged (1 commit local vs 1 remoto).
+- `atticus.py` — cérebro (10.4K linhas). Adaptado: shebang `#!/usr/bin/env python3`, caminhos via `windows_compat.py`, locks `fcntl` → `msvcrt`, `fchmod` shim, `select.poll` → `Poller`, rotinas (launchctl) guardadas com `IS_WINDOWS`.
+- `windows_compat.py` — compatibilidade Windows/macOS: caminhos (%LOCALAPPDATA%/Atticus), locks (msvcrt/fcntl), `fchmod`, `Poller`, `win32_shell_open`.
+- `atticus_windows.py` — entry point Windows; define `ATTICUS_PLATFORM=windows` e chama `atticus.main()`.
 
-## Próximos passos
+## GitHub — situação atual
 
-1. Verificar se WebView2 Runtime está instalado no PC do usuário (senão, instalar)
-2. Testar se o overlay abre com Ctrl+Alt+Space e carrega ui.html
-3. Adaptar atticus.py para Windows (PowerShell, Windows Search, %APPDATA%)
-4. Testar MVP: atalho → overlay → resposta de eco
-5. Enviar o app/ (WPF) para o GitHub jonatadev-br/atticus-windows
+- Repo `jonatadev-br/atticus-windows` existe no GitHub com:
+  - Commit `5813e84`: porta inicial (fonte de estudo, sem código Windows)
+  - Commit `5c2e0fa`: app Windows WPF + WebView2 adicionado
+- **Este AGENTS.md e a adaptação Windows ainda NÃO foram pushados** — pendente commit + push.
+
+## Próximos passos (PC do usuário, Windows)
+
+1. Instalar WebView2 Runtime: https://aka.ms/webview2runtime
+2. Build: `cd app && dotnet build -c Release` (.NET 8 SDK já instalado via winget)
+3. Executar: `dotnet run` ou abrir `Atticus.App.csproj` no Visual Studio
+4. Testar: `Ctrl+Alt+Space` → overlay deve abrir com ui.html
+5. `atticus.py` roda com: `python atticus_windows.py` (ou `python atticus.py --selftest`)
+6. Push do AGENTS.md + adaptações Windows para o GitHub
 
 ## Fatos do usuário
 
 - Nome: Jonatã. Idioma: pt-BR. Dispositivo: notebook Windows C:\Users\Acer.
-- Git, Go, Node LTS 26, Python 3.15.2, WinRAR instalados. .NET 8 SDK instalado via winget nesta sessão.
+- Git, Go, Node LTS 26, Python 3.15.2, WinRAR, .NET 8 SDK instalados.
+- zyvo roda em Termux no Android (Redmi Note 11, sem root). Não pode buildar/testar no Windows diretamente.
