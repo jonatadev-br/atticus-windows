@@ -9687,6 +9687,10 @@ def feedback(data):
 
 
 def main():
+    # Windows MVP: linha 33 já removeu sys.argv[0] (nome do script), então --ask está em sys.argv[0]
+    if sys.platform == 'win32' and sys.argv[:1] == ['--ask'] and len(sys.argv) > 1:
+        text = ' '.join(sys.argv[1:])
+        return print(f'Atticus (Windows): ouvi "{text}". O overlay está funcionando!')
     args = sys.argv[1:]
     if args == ['--gesture']:
         try:
