@@ -1,5 +1,8 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -81,6 +84,18 @@ public partial class MainWindow : Window
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
+            // O overlay envia {"send": "texto do usuário"} quando o usuário aperta Enter no #ask
+            if (root.TryGetProperty("send", out var sendEl))
+            {
+                var text = sendEl.GetString();
+                Dispatcher.Invoke(() =>
+                {
+                    var answer = AskAtticus(text);
+                    SendToJs("answer", answer);
+                });
+                return;
+            }
+
             if (root.TryGetProperty("method", out var methodEl))
             {
                 var method = methodEl.GetString();
@@ -114,6 +129,54 @@ public partial class MainWindow : Window
         if (Browser.CoreWebView2 == null) return;
         var msg = JsonSerializer.Serialize(new { method, args });
         Browser.CoreWebView2.PostWebMessageAsString(msg);
+    }
+
+    // Chama o atticus.py no Windows com --ask <texto> e devolve a resposta.
+    private string AskAtticus(string text)
+    {
+        try
+        {
+            var atticusPath = FindAtticusPy();
+            if (atticusPath == null)
+                return "Atticus: não encontrei o atticus.py ao lado do app.";
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "python",
+                Arguments = $"--ask \"{text}\"",
+                WorkingDirectory = Path.GetDirectoryName(atticusPath),
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+
+            using var proc = Process.Start(psi);
+            var output = proc.StandardOutput.ReadToEnd();
+            var error = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(10000);
+
+            if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
+                return output.Trim();
+            return $"Atticus: {(string.IsNullOrWhiteSpace(error) ? "sem resposta" : error.Trim())}";
+        }
+        catch (Exception ex)
+        {
+            return $"Atticus: exceção ({ex.Message})";
+        }
+    }
+
+    // Procura atticus.py a partir do diretório do app, subindo até 5 níveis.
+    private string FindAtticusPy()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 5 && dir != null; i++)
+        {
+            var candidate = Path.Combine(dir.FullName, "atticus.py");
+            if (File.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+        return null;
     }
 
     public void ShowOverlay()

@@ -1,5 +1,5 @@
 #!/bin/sh
-"exec" "python3" "-c" "import importlib.util as u,os,sys;sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(os.path.abspath(sys.argv[0]));sys.pycache_prefix=os.path.expanduser('~/Library/Caches/Atticus');s=u.spec_from_file_location('__main__',sys.argv[0]);m=sys.modules['__main__']=u.module_from_spec(s);s.loader.exec_module(m)" "$0" "$@"   # sh: run from cached bytecode (a plain run recompiles this file, ~70 ms per helper call); Python: a no-op string
+"exec" "python3" "-c" "import importlib.util as u,os,sys;sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(os.path.abspath(sys.argv[0]));sys.pycache_prefix=os.path.expanduser('~/Library/Caches/Atticus' if sys.platform != 'win32' else '~/AppData/Local/Atticus/Cache');s=u.spec_from_file_location('__main__',sys.argv[0]);m=sys.modules['__main__']=u.module_from_spec(s);s.loader.exec_module(m)" "$0" "$@"   # sh: run from cached bytecode (a plain run recompiles this file, ~70 ms per helper call); Python: a no-op string
 """Atticus: a small Mac helper run by an AI client (Claude Code by default, Devin, or Pi). Idea from Caleb Writes Code's "Atticus".
 
 Hold Control+Option+Space (Atticus.app) -> talk -> let go. It answers questions (web, files, screen) and does
@@ -24,9 +24,11 @@ All requests and interrupted steps go to ~/.config/atticus/log.jsonl with their 
 """
 import shlex
 import platform
-import fcntl
-import ast, atexit, base64, difflib, fractions, hashlib, html, json, math, plistlib, shutil, threading, os, re, select, signal, stat, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import ast, atexit, base64, difflib, fractions, hashlib, html, json, math, plistlib, shutil, threading, os, re, signal, stat, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 import unicodedata
+if sys.platform != 'win32':
+    import fcntl   # Unix-only: file locking on macOS/Linux
+    import select   # Unix-only: non-blocking I/O on macOS/Linux
 import uuid
 import io
 import traceback
@@ -9629,6 +9631,9 @@ def feedback(data):
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ['--ask'] and len(args) > 1:   # Windows MVP: resposta simples de eco para o overlay
+        text = ' '.join(args[1:])
+        return print(f'Atticus (Windows): ouvi "{text}". O overlay está funcionando!')
     if args == ['--gesture']:
         try:
             request = json.loads(sys.stdin.read(400000))

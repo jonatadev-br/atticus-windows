@@ -18,7 +18,30 @@
     /* motion: the same tokens in every page and in Atticus.swift's Motion. Plip's ease [.32,.72,0,1] and its Island spring
        (stiffness 420, damping 34, mass 0.9) sampled over --t-slow (MIT, LICENSE-Plip) */
     --t-fast: 120ms; --t-base: 200ms; --t-slow: 280ms; --ease: cubic-bezier(.32,.72,0,1);
-    --spring: linear(0, .057, .184, .334, .48, .61, .717, .801, .865, .912, .946, .969, .984, .993, .999, 1.002, 1); }
+    --spring: linear(0, .057, .184, .334, .48, .61, .717, .801, .865, .912, .946, .969, .984, .993, .999, 1.002, 1);
+    /* cores injetadas pelo Atticus.mac original; definidas aqui para o WebView2 no Windows */
+    --gray-7-rgb: 245,245,245;
+    --gray-39-rgb: 110,110,110;
+    --gray-50-rgb: 140,140,140;
+    --gray-56-rgb: 150,150,150;
+    --gray-63-rgb: 170,170,170;
+    --gray-78-rgb: 190,190,190;
+    --gray-82-rgb: 200,200,200;
+    --gray-90-rgb: 210,210,210;
+    --gray-96-rgb: 225,225,225;
+    --blue-dark-rgb: 30,100,180;
+    --blue-rgb: 60,140,240;
+    --blue-dark-hover-rgb: 20,80,150;
+    --cyan-rgb: 0,170,220;
+    --green-rgb: 70,200,130;
+    --green-bright-rgb: 90,220,150;
+    --orange-rgb: 250,150,60;
+    --orange-light-rgb: 250,180,100;
+    --red-rgb: 240,80,80;
+    --red-dark-rgb: 200,60,60;
+    --pink-rgb: 240,100,180;
+    --white-rgb: 255,255,255;
+    --black-rgb: 0,0,0; }
   html, body { margin: 0; background: transparent; overflow: hidden; -webkit-user-select: none; cursor: default;
     font: 13px -apple-system, system-ui, sans-serif; color: rgb(var(--gray-96-rgb)); -webkit-font-smoothing: antialiased; }
   html { background: transparent; }   /* native glass tint sits below the live window layer */
@@ -609,7 +632,7 @@
   };
   $('fold').onclick = () => manualFold(!foldedOrFolding());
   const fit = (follow = true) => {
-    const card = $('card'); webkit.messageHandlers.h.postMessage(document.body.classList.contains('dictate') ? [card.offsetWidth, card.offsetHeight] : card.offsetHeight);   // the dictation pill sizes its width too
+    const card = $('card'); try { window.chrome.webview?.postMessage(JSON.stringify({ fit: document.body.classList.contains('dictate') ? [card.offsetWidth, card.offsetHeight] : card.offsetHeight })); } catch (_) {}   // tamanho do card para o host (WebView2 Windows)
     if (!folded && follow && atBottom) glide($('thread'), $('thread').scrollHeight - $('thread').clientHeight);
     if (growing.size) run();   // anything that refit the box may have finished, cleared or reflowed a growing answer
     miniRect();
@@ -1475,6 +1498,16 @@
       return !!x || !!m && getComputedStyle(m).cursor === 'pointer';
     },
     copied() { status('Copied to clipboard'); setTimeout(() => $('status').textContent === 'Copied to clipboard' && status(''), 1400); },
+    answer(text) {   // chamada pelo host (C#) após o atticus.py responder: mostra a resposta no overlay
+      const d = document.createElement('div');
+      d.className = 'a';
+      d.textContent = text;
+      const thread = $('thread');
+      thread.append(d);
+      thread.querySelectorAll('.a.empty').forEach(e => e.remove());
+      fit();
+      status('Resposta', true);
+    },
   };
   fit(); post({ ready: 1 });
 </script>
