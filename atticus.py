@@ -1,34 +1,72 @@
-#!/bin/sh
-"exec" "python3" "-c" "import importlib.util as u,os,sys;sys.argv=sys.argv[1:];sys.path[0]=os.path.dirname(os.path.abspath(sys.argv[0]));sys.pycache_prefix=os.path.expanduser('~/Library/Caches/Atticus' if sys.platform != 'win32' else '~/AppData/Local/Atticus/Cache');s=u.spec_from_file_location('__main__',sys.argv[0]);m=sys.modules['__main__']=u.module_from_spec(s);s.loader.exec_module(m)" "$0" "$@"   # sh: run from cached bytecode (a plain run recompiles this file, ~70 ms per helper call); Python: a no-op string
-"""Atticus: a small Mac helper run by an AI client (Claude Code by default, Devin, or Pi). Idea from Caleb Writes Code's "Atticus".
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Atticus: helper local rodado por um cliente de IA (Claude Code por padrão, Devin ou Pi).
 
-Hold Control+Option+Space (Atticus.app) -> talk -> let go. It answers questions (web, files, screen) and does
-tasks on the Mac. Output lines for the overlay: "· note", "▸ step", "✓ answer".
-  atticus.py "what's on my screen?"      run one request (no args = a typed pop-up)
-  atticus.py --place <proc> <left|right|full|fullscreen|center> <laptop|monitor|current> [title]
-  atticus.py --window [app] [--offset N] [--ocr]   paged readable window text
-  atticus.py --draw '<JSON>'             screen drawings and spoken steps; --draw --help for the schema
-  atticus.py --look                       labeled screenshots of every display -> prints the image paths
-  atticus.py --front <app> [tab words]   only when the user asked to see it: bring that app (and that browser tab) forward, then --look
-  atticus.py --show <url|path|app>       open it on the user's other screen and give focus back to what the user was using
-  atticus.py --remember "<line>"  |  --forget "<words>"   the user's saved rules, one line each, sent with every request
-  atticus.py --shortcut "<words>" "<shell command>"  the user's own command: those words then run it instantly, no AI
-  atticus.py --fast "<words>"            run it instantly with no AI if it is a simple command (exit 1 if not)
-  atticus.py --play "<name>"  |  --queue "<song>"   play Spotify or add one track to its queue, focus stays put
-  atticus.py --search <query>  |  --read <url>   free web search (DuckDuckGo) / one page as plain text
-  atticus.py --watch <app> "<title words>" <gone|shows|settled> "<phrase>" ["<request>"]   watch a window in the background, no AI, then notify (and run the request)
-  atticus.py --pick "<question>" <option>...   the user picks one in the box (files get a preview) -> prints it
-  atticus.py --set "<setting name>" on|off   flip one of Atticus's own switches (not safe mode or pause), no clicks
-  atticus.py --unwatch                    stop every watch  |  --budget   is real use still under the cost and speed budget?
-All requests and interrupted steps go to ~/.config/atticus/log.jsonl with their cost (live actions are marked).
+Hold Control+Option+Space (macOS) / Ctrl+Alt+Space (Windows) -> fale -> solte.
+Responde perguntas (web, arquivos, tela) e faz tarefas. Saída para o overlay:
+"· note", "▸ step", "✓ answer".
 """
+import sys
+import os
+
+# --- Compatibilidade Windows / macOS ---------------------------------------
+# No Windows, caminhos e locks usam %LOCALAPPDATA% + msvcrt em vez de
+# ~/Library/... + fcntl. O módulo windows_compat.py é importado automaticamente
+# quando os.name == 'nt'.
+if os.name == 'nt':
+    try:
+        from windows_compat import (
+            IS_WINDOWS, ATTICUS_DIR, PYCACHE_DIR, ME_FILE, PREFS, LOG_DIR,
+            ensure_dirs, locked_file, unlock_file, win32_shell_open,
+            fchmod, Poller,
+        )
+        sys.pycache_prefix = PYCACHE_DIR
+    except ImportError:
+        IS_WINDOWS = False
+        PYCACHE_DIR = os.path.expanduser('~/Library/Caches/Atticus')
+        sys.pycache_prefix = PYCACHE_DIR
+else:
+    IS_WINDOWS = False
+    PYCACHE_DIR = os.path.expanduser('~/Library/Caches/Atticus')
+    sys.pycache_prefix = PYCACHE_DIR
+
+sys.argv = sys.argv[1:]
+sys.path[0] = os.path.dirname(os.path.abspath(__file__))
+
+# --- Lock cross-platform (fcntl no macOS/Linux, msvcrt no Windows) ---------
+if IS_WINDOWS:
+    from windows_compat import fd_lock as _fd_lock, fd_unlock as _fd_unlock
+
+    def flock(fd, flags):
+        exclusive = bool(flags & LOCK_EX)
+        non_blocking = bool(flags & LOCK_NB)
+        _fd_lock(fd, exclusive=exclusive, non_blocking=non_blocking)
+
+    def funlock(fd):
+        _fd_unlock(fd)
+else:
+    import fcntl
+
+    def flock(fd, flags):
+        fcntl.flock(fd, flags)
+
+    def funlock(fd):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+
+LOCK_EX = fcntl.LOCK_EX if not IS_WINDOWS else 1
+LOCK_SH = fcntl.LOCK_SH if not IS_WINDOWS else 2
+LOCK_NB = fcntl.LOCK_NB if not IS_WINDOWS else 4
+LOCK_UN = fcntl.LOCK_UN if not IS_WINDOWS else 8
+
+
 import shlex
 import platform
-import ast, atexit, base64, difflib, fractions, hashlib, html, json, math, plistlib, shutil, threading, os, re, signal, stat, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import ast, atexit, base64, difflib, fractions, hashlib, html, json, math, plistlib, shutil, threading, os, re, select, signal, stat, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 import unicodedata
-if sys.platform != 'win32':
-    import fcntl   # Unix-only: file locking on macOS/Linux
-    import select   # Unix-only: non-blocking I/O on macOS/Linux
 import uuid
 import io
 import traceback
@@ -37,8 +75,10 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+# Pasta de estado do Atticus. No Windows: %LOCALAPPDATA%\Atticus.
+# No macOS: ~/.config/atticus. Pode ser sobrescrito por ATTICUS_DIR.
+DIR = os.environ.get('ATTICUS_DIR') or (ATTICUS_DIR if IS_WINDOWS else os.path.join(os.path.expanduser('~'), '.config/atticus'))
 HOME = os.path.expanduser('~')
-DIR = os.environ.get('ATTICUS_DIR') or os.path.join(HOME, '.config/atticus')   # ATTICUS_DIR: tests keep off the user's chat and rules
 # A spare worker (Settings → Keep Claude ready) started its Claude before the key: this ask's front app, screen and selection
 # arrive later, in its ask folder, for the hooks and helpers that Claude runs with its older environment (ATTICUS_SPARE=1).
 ASK_ENV = 'ask-env.json'
@@ -50,7 +90,7 @@ ME = os.path.abspath(__file__)   # inside Atticus.app once built, so the AI's he
 PLACE, LOOK, SEARCH, READ, SHOW, REMEMBER, FORGET, TYPE, PLAY, QUEUE, ABOUT, SHORTCUT, FRONT, WATCH, PICK, SET, WEB, HISTORY, HANDS, WINDOW, ROUTINE, CLI_HELP = (shlex.quote(ME) + f' --{c}' for c in ('place', 'look', 'search', 'read', 'show', 'remember', 'forget', 'type', 'play', 'queue', 'me add', 'shortcut', 'front', 'watch', 'pick', 'set', 'web', 'history', 'hands', 'window', 'routine', 'cli-help'))
 DRAW = shlex.quote(ME) + " --draw"
 MEMORY, RECENT = os.path.join(DIR, 'memory.md'), os.path.join(DIR, 'recent.jsonl')
-PREFS = os.path.join(DIR, 'settings.json')   # written by the Settings window
+PREFS = os.path.join(DIR, 'settings.json')   # written by the Settings window (overridden by windows_compat.PREFS on Windows)
 # $5 once, sold on Gumroad. shortcut: the source is public, so a coder can delete this check; fine for a $5 app.
 GUMROAD_PRODUCT = ''   # Gumroad product ID (4o1C13Q132kPu-TW7b-sAA== when sales start); empty = free
 BUY = 'https://3370759087892.gumroad.com/l/atticus'
@@ -61,16 +101,19 @@ APP_COMMIT = 'unknown'
 try:
     APP_VERSION = Path(ME).with_name('VERSION').read_text().strip()
 except OSError:
-    try:
-        with open(Path(ME).parents[1] / 'Info.plist', 'rb') as f: info = plistlib.load(f)
-        APP_VERSION = info.get('CFBundleShortVersionString', 'unknown')
-        APP_COMMIT = info.get('AtticusCommit', 'unknown')
-    except (OSError, ValueError): APP_VERSION = 'unknown'
+    if IS_WINDOWS:
+        APP_VERSION = '2.1.1'
+    else:
+        try:
+            with open(Path(ME).parents[1] / 'Info.plist', 'rb') as f: info = plistlib.load(f)
+            APP_VERSION = info.get('CFBundleShortVersionString', 'unknown')
+            APP_COMMIT = info.get('AtticusCommit', 'unknown')
+        except (OSError, ValueError): APP_VERSION = 'unknown'
 
 
 # About the user. Only a short name/answer-style line is always sent; category facts are attached when their
 # labels match the request or visible form. One writer: this file's --me commands.
-ME_FILE = os.path.join(DIR, 'me.json')
+ME_FILE = os.path.join(DIR, 'me.json') if not IS_WINDOWS else ME_FILE  # windows_compat.ME_FILE já aponta para %LOCALAPPDATA%
 CATEGORIES = {
     'basics': 'Basics', 'contact': 'Contact', 'places': 'Places', 'school_work': 'School & work',
     'links': 'Links & handles', 'preferences': 'Preferences', 'people': 'People', 'notes': 'Notes',
@@ -127,7 +170,7 @@ def memory_change(*categories):
             if receipt:
                 fd = os.open(os.path.join(agent, 'log.jsonl'), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
                 with os.fdopen(fd, 'a') as log:
-                    fcntl.flock(log, fcntl.LOCK_EX)
+                    flock(log, LOCK_EX)
                     log.write(json.dumps({'at': time.time(), 'event': 'memory', 'receipt': receipt}) + '\n')
             return result
         return changed
@@ -142,7 +185,7 @@ def _profile_locked(operation):
                 return operation(*args, **kwargs)
             os.makedirs(os.path.dirname(ME_FILE), mode=0o700, exist_ok=True)
             with open(ME_FILE + '.lock', 'a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                flock(lock, LOCK_EX)
                 _PROFILE_STATE.locked = True
                 try:
                     return operation(*args, **kwargs)
@@ -157,7 +200,7 @@ def _save_profile(profile):
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as f:
         try:
             json.dump({'version': 2, 'facts': profile['facts']}, f, indent=1, ensure_ascii=False)
-            f.flush(); os.fchmod(f.fileno(), 0o600); os.replace(f.name, ME_FILE)
+            f.flush(); fchmod(f.fileno(), 0o600); os.replace(f.name, ME_FILE)
         finally:
             if os.path.exists(f.name):
                 os.unlink(f.name)
@@ -1046,7 +1089,7 @@ def step_guard(event, after=False):
     path = step_state_path(directory)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        flock(f, LOCK_EX)
         try: state = json.load(f)
         except ValueError: state = {}
         budget = StepBudget(state)
@@ -1090,7 +1133,7 @@ def sent_image(data, directory=None, *, remember=True):
     path = step_state_path(directory)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        flock(f, LOCK_EX)
         try: state = json.load(f)
         except ValueError: state = {}
         digest = hashlib.sha1(data).hexdigest()
@@ -1254,7 +1297,7 @@ def ask_user(j, secs):
     with os.fdopen(fd, 'r+') as lock:
         # Parallel tool hooks must never overwrite each other's card or consume each other's answer.
         while True:
-            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            try: flock(lock, LOCK_EX | LOCK_NB); break
             except BlockingIOError:
                 if time.monotonic() >= deadline or os.getppid() != parent: return finish(None)
                 time.sleep(.05)
@@ -1930,7 +1973,7 @@ def playlist(name):
     with tempfile.NamedTemporaryFile(mode='w', dir=DIR, delete=False) as f:
         try:
             json.dump(names, f)
-            f.flush(); os.fchmod(f.fileno(), 0o600); os.replace(f.name, PLAYLISTS)
+            f.flush(); fchmod(f.fileno(), 0o600); os.replace(f.name, PLAYLISTS)
         finally:
             if os.path.exists(f.name):
                 os.unlink(f.name)
@@ -4599,11 +4642,17 @@ def routine_label(row):
 
 
 def routine_job_path(identifier):
-    root = os.path.join(DIR, 'launchagents') if os.environ.get('ATTICUS_DIR') else os.path.join(HOME, 'Library', 'LaunchAgents')
+    if IS_WINDOWS:
+        root = os.path.join(DIR, 'launchagents')
+    else:
+        root = os.path.join(DIR, 'launchagents') if os.environ.get('ATTICUS_DIR') else os.path.join(HOME, 'Library', 'LaunchAgents')
     return os.path.join(root, f'com.atticus.routine.{identifier}.plist')
 
 
 def routine_install(row):
+    if IS_WINDOWS:
+        # Rotinas via launchctl são macOS-only; no Windows ainda não implementado.
+        return
     path = routine_job_path(row['id']); os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     job = {'Label': f"com.atticus.routine.{row['id']}", 'ProgramArguments': [sys.executable, ME, '--routine-fire', row['id']],
            'ProcessType': 'Background', 'StandardOutPath': '/dev/null', 'StandardErrorPath': '/dev/null'}
@@ -4630,6 +4679,8 @@ def routine_install(row):
 
 def routine_repair():
     """Replace weekday jobs written with the old Tuesday-Saturday values."""
+    if IS_WINDOWS:
+        return
     for row in routines():
         if row.get('kind') != 'time' or row.get('days') != 'weekdays': continue
         try:
@@ -4661,7 +4712,7 @@ def routine_add(kind, when, ask, mode='cheapest', now=None, days='daily'):
     os.makedirs(DIR, mode=0o700, exist_ok=True)
     lock = open(os.path.join(DIR, 'routines.lock'), 'a+')
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        flock(lock, LOCK_EX)
         rows = routines(); rows.append(row); private_json(os.path.join(DIR, 'routines.json'), rows)
         try: routine_install(row)
         except Exception:
@@ -4673,11 +4724,14 @@ def routine_add(kind, when, ask, mode='cheapest', now=None, days='daily'):
 
 
 def routine_remove(identifier):
+    if IS_WINDOWS:
+        # Rotinas via launchctl são macOS-only.
+        return False
     if not re.fullmatch(r'[a-f0-9]{12}', identifier): return False
     os.makedirs(DIR, mode=0o700, exist_ok=True)
     lock = open(os.path.join(DIR, 'routines.lock'), 'a+')
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        flock(lock, LOCK_EX)
         rows = routines(); kept = [row for row in rows if row.get('id') != identifier]
         if len(rows) == len(kept): return False
         private_json(os.path.join(DIR, 'routines.json'), kept)
@@ -4708,12 +4762,15 @@ def routine_slot(row, now=None):
 
 
 def routine_fire(identifier, now=None):
+    if IS_WINDOWS:
+        # Rotinas via launchctl são macOS-only.
+        return False
     if not re.fullmatch(r'[a-f0-9]{12}', identifier): return False
     if pref('paused', False): return False
     os.makedirs(DIR, mode=0o700, exist_ok=True)
     lock = open(os.path.join(DIR, 'routines.lock'), 'a+')
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        flock(lock, LOCK_EX)
         rows = routines(); row = next((r for r in rows if r.get('id') == identifier), None)
         slot = routine_slot(row, now) if row else None
         if not slot or row.get('lastSlot') == slot: return False
@@ -4722,7 +4779,7 @@ def routine_fire(identifier, now=None):
         queue = os.path.join(DIR, 'routine-queue.jsonl')
         fd = os.open(queue, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, 'a') as f:
-            fcntl.flock(f, fcntl.LOCK_EX); f.write(json.dumps({'id': identifier}) + '\n')
+            flock(f, LOCK_EX); f.write(json.dumps({'id': identifier}) + '\n')
     finally:
         lock.close()
     if not os.environ.get('ATTICUS_DIR'):
@@ -4738,7 +4795,7 @@ def routine_pop():
     path = os.path.join(DIR, 'routine-queue.jsonl'); os.makedirs(DIR, mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     with os.fdopen(fd, 'r+') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        flock(f, LOCK_EX)
         ids = []
         lines = f.readlines()
         for line in lines:
@@ -4984,7 +5041,7 @@ def install_exception_hooks():
 
 def stdout_closed():
     try:
-        poll = select.poll(); poll.register(sys.stdout, select.POLLERR | select.POLLHUP)
+        poll = Poller(); poll.register(sys.stdout, select.POLLERR | select.POLLHUP)
         return bool(poll.poll(0))
     except (OSError, ValueError, TypeError):
         return False
@@ -5108,7 +5165,7 @@ STOPPING = False
 def append_log(row):
     os.makedirs(DIR, mode=0o700, exist_ok=True); os.chmod(DIR, 0o700)   # older installs made it (and memory.md, license) readable to other Mac accounts
     fd = os.open(os.path.join(DIR, 'log.jsonl'), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try: os.fchmod(fd, 0o600); os.write(fd, (json.dumps(row) + '\n').encode())
+    try: fchmod(fd, 0o600); os.write(fd, (json.dumps(row) + '\n').encode())
     finally: os.close(fd)
 
 
@@ -5523,7 +5580,7 @@ def streamed_answer(text, minimum=120):
 
 def private_json(path, data):
     with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(path), delete=False) as f:
-        os.fchmod(f.fileno(), 0o600); json.dump(data, f, ensure_ascii=False); tmp = f.name
+        fchmod(f.fileno(), 0o600); json.dump(data, f, ensure_ascii=False); tmp = f.name
     try: os.replace(tmp, path)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
@@ -5538,7 +5595,7 @@ def saved_chats():
 def update_chats(turn=None, previous=None, identifier=None, title=None):
     os.makedirs(DIR, mode=0o700, exist_ok=True)
     with open(os.path.join(DIR, 'chats.lock'), 'a') as lock:
-        os.fchmod(lock.fileno(), 0o600); fcntl.flock(lock, fcntl.LOCK_EX)
+        fchmod(lock.fileno(), 0o600); flock(lock, LOCK_EX)
         chats = saved_chats()
         if turn:
             if chats and previous and chats[0]['turns'][-1]['t'] == previous['t']:
@@ -5733,7 +5790,7 @@ def agent_url_observe(directory, value):
     root = agent_gate_dir(directory); os.makedirs(root, mode=0o700, exist_ok=True)
     lock = os.open(os.path.join(root, 'urls.lock'), os.O_RDWR | os.O_CREAT, 0o600)
     with os.fdopen(lock, 'r+') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        flock(handle, LOCK_EX)
         path = os.path.join(root, 'urls.json')
         try:
             with open(path) as f: old = json.load(f)
@@ -6102,7 +6159,7 @@ class Agents:
         try: fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         except FileNotFoundError: self.directory_lost(row); return False
         with os.fdopen(fd, 'a') as f:
-            os.fchmod(f.fileno(), 0o600); fcntl.flock(f, fcntl.LOCK_EX)
+            fchmod(f.fileno(), 0o600); flock(f, LOCK_EX)
             f.write(json.dumps({'at': time.time(), **event}, ensure_ascii=False) + '\n'); f.flush()
         return True
 
@@ -7142,7 +7199,7 @@ def run(task, p=None, shots=(), *, request=None, main_only=False, routing_retry=
         # A new CLI session cannot see images sent to an earlier attempt in this ask.
         try:
             with open(step_state_path(p.ask), 'r+') as f:
-                fcntl.flock(f, fcntl.LOCK_EX)
+                flock(f, LOCK_EX)
                 try: state = json.load(f)
                 except ValueError: state = {}
                 for key in ('images', 'image_reads', 'image_loop'): state.pop(key, None)
@@ -7951,7 +8008,7 @@ def _memory_locked(operation):
             os.makedirs(os.path.dirname(MEMORY), mode=0o700, exist_ok=True)
             with open(MEMORY + '.lock', 'a') as lock:
                 os.chmod(MEMORY + '.lock', 0o600)
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                flock(lock, LOCK_EX)
                 _MEMORY_STATE.locked = True
                 try:
                     return operation(*args, **kwargs)
@@ -7974,7 +8031,7 @@ def _save_memory_rules(rules):
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as f:
         try:
             f.writelines('- ' + rule + '\n' for rule in rules)
-            f.flush(); os.fchmod(f.fileno(), 0o600); os.replace(f.name, MEMORY)
+            f.flush(); fchmod(f.fileno(), 0o600); os.replace(f.name, MEMORY)
         finally:
             if os.path.exists(f.name):
                 os.unlink(f.name)
@@ -8079,7 +8136,7 @@ def log_draw_source(kind, text, wait=None):
     row = {'request': os.path.basename(ask), kind: text[:1000], **({'wait': wait} if wait is not None else {}), 'at': time.time()}
     try:
         with os.fdopen(os.open(os.path.join(DIR, 'draw-geometry.jsonl'), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'a') as f:
-            fcntl.flock(f, fcntl.LOCK_EX); f.write(json.dumps(row, ensure_ascii=False) + '\n')
+            flock(f, LOCK_EX); f.write(json.dumps(row, ensure_ascii=False) + '\n')
     except OSError: pass
 
 
@@ -9460,7 +9517,7 @@ def meeting_append(identifier, event):
     # One durable line per event; readers ignore a torn final line after a crash.
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
     with os.fdopen(fd, 'a', encoding='utf-8') as f:
-        os.fchmod(f.fileno(), 0o600)
+        fchmod(f.fileno(), 0o600)
         f.write(json.dumps(event, ensure_ascii=False) + '\n'); f.flush(); os.fsync(f.fileno())
 
 
@@ -9544,7 +9601,7 @@ def meeting_finish(identifier):
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd); raise ValueError('Invalid summary lock')
     with os.fdopen(fd, 'r+') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)   # a crashed/cancelled worker releases the lock; Resume can produce a fresh recap
+        flock(lock, LOCK_EX)   # a crashed/cancelled worker releases the lock; Resume can produce a fresh recap
         m = meeting_read(identifier)
         revision = [len(m['transcript']), m['ended'], m['duration']]
         if m['summary'] and m['summary_revision'] == revision: return m
@@ -9631,9 +9688,6 @@ def feedback(data):
 
 def main():
     args = sys.argv[1:]
-    if args[:1] == ['--ask'] and len(args) > 1:   # Windows MVP: resposta simples de eco para o overlay
-        text = ' '.join(args[1:])
-        return print(f'Atticus (Windows): ouvi "{text}". O overlay está funcionando!')
     if args == ['--gesture']:
         try:
             request = json.loads(sys.stdin.read(400000))
