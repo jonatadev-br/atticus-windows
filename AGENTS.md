@@ -45,23 +45,26 @@
 - STT via WinRT (`Windows.Media.SpeechRecognition`) — funciona com pacote
   `Language.Speech~~~pt-BR` já instalado no Windows.
 
-## Auditoria de segurança (2026-12-03, Modo 1 → Modo 3 aplicado)
+## Auditoria de segurança (2026-12-03, Modo 1 → Modo 3 aplicado, PUBLICADO)
 
 - Escopo: `app/` (WPF/C#) + `atticus_brain.py` + `Instalar.ps1` + `AUDITORIA.md` existente.
-- Correções aplicadas e verificadas:
+- Correções aplicadas, verificadas e publicadas em jonatadev-br/atticus-windows (commit 7df5943, push main):
   1. DPAPI (`ProtectedData`, CurrentUser) para `apiKey` em `settings.json` — `AppSettings.cs` criptografa ao salvar, descriptografa ao carregar; `atticus_brain.py` descriptografa via ctypes `CryptUnprotectData` (mesmo usuário).
   2. `safe_math`: limite de 200 chars + timeout de 8s (`call_with_timeout`).
   3. Erros ao usuário genéricos (sem `ex.Message`/stack trace) em `BrainClient.cs`, `App.xaml.cs`, `atticus_brain.py`.
   4. `atticus.py` legado: aviso no header (não usado no Windows, contém POSTHOG_KEY inativo).
   5. Documentado no README.md: se LLM configurado, últimas 6 trocas + memória vão para o provedor terceiro.
-- Validação: `atticus_brain.py --selftest` = 8/8 OK; `dotnet build -c Release` = 0 erros (5 warnings pré-existentes).
+  6. `app/Speech.cs`: `SpeechService` de `internal` para `public` (necessário para compilar no clone).
+  7. `app/App.xaml.cs`: `!_speech.HasRecognizer` → `!SpeechService.HasRecognizer` (propriedade estática no clone).
+  8. `Instalar.ps1`: caracteres acentuados removidos (PowerShell 5.1 não parseia UTF-8 sem BOM).
+- Validação: `python atticus_brain.py --selftest` = 8/8 OK; `dotnet publish -c Release -r win-x64` = 0 erros.
+- Instalado em `%LOCALAPPDATA%\Atticus\App\` e em execução (PID 4732, Responding = True).
 - Risco geral: BAIXO (conforme `AUDITORIA.md` atualizado).
 
 ## Próximos passos
 
 - `tests/test_brain.py` — testes unitários do cérebro Python.
 - E2E real: hotkey → digitar pergunta → resposta + TTS + screenshot.
-- Commit + push (`git fetch && git rebase origin/main` antes) — BLOQUEADO: pasta local não é clone do GitHub (sem .git). Clonar `jonatadev-br/atticus-windows` primeiro.
 
 ## Ambiente
 
