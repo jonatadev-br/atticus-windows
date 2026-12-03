@@ -11,7 +11,7 @@
 | Item | Status | Detalhes |
 |------|--------|----------|
 | Telemetria PostHog | ✅ **REMOVIDA** | Código legado em `atticus.py` (macOS) continha `POSTHOG_KEY` e `capture()` calls. **NÃO está no app Windows** — o cérebro é `atticus_brain.py` (sem telemetria). |
-| Chave de API (LLM) | ⚠️ **TEXTO PURO** | Guardada em `%LOCALAPPDATA%\Atticus\settings.json` — Documentado abaixo. Opcional DPAPI futuro. |
+| Chave de API (LLM) | ✅ **DPAPI** | Guardada em `%LOCALAPPDATA%\Atticus\settings.json` criptografada com DPAPI (`ProtectedData`, escopo CurrentUser) desde a correção de 2026-12-03. Texto puro apenas se a descriptografia falhar. |
 | WebView2 | ✅ **REMOVIDO** | UI nativa WPF elimina superfície de ataque WebView2 (CSP bypass, navegação externa, DevTools). |
 | Navegação externa | ✅ **RESTRITA** | `OpenExternal` só permite `http/https/mailto`. `NavigationStarting` whitelist = pasta `ui/`. |
 | IPC WebView2 | N/A | Substituído por eventos C# → Python stdin JSON (sem eval, sem injeção de args). |
@@ -30,7 +30,7 @@
 - `atticus.py` permanece no repo apenas como referência histórica do projeto macOS.
 - **Nenhum** `import posthog`, `POSTHOG_KEY`, `capture()`, `identify()` no código Windows.
 
-**Ação recomendada:** Se quiser limpeza total, delete `atticus.py` do repo Windows ou adicione aviso no header.
+**Ação aplicada:** aviso no header de `atticus.py` informando que é legado macOS, não usado no Windows, e contém POSTHOG_KEY inativo.
 
 ---
 
@@ -66,11 +66,11 @@
 
 | Vetor | Status | Nota |
 |-------|--------|------|
-| Execução de código | ✅ **SEGURO** | `safe_math()` usa AST whitelist (só operadores aritméticos). Sem `eval()`/`exec()`. |
+| Execução de código | ✅ **SEGURO** | `safe_math()` usa AST whitelist + limite de 200 chars + timeout de 8s (call_with_timeout). Sem `eval()`/`exec()` livres. |
 | Injeção de comando | ✅ **SEGURO** | `subprocess.run()` com lista de args (sem shell=True). `webbrowser.open()` só URLs `http/https`. |
 | Path traversal | ✅ **SEGURO** | Arquivos de dados em `%LOCALAPPDATA%\Atticus\` fixo. `open()` com paths relativos controlados. |
 | Rede | ✅ **CONTROLADO** | `urllib.request` com timeout, IPv4 forçado, User-Agent fixo. Sem conexões de entrada. |
-| Logs | ✅ **SEGURO** | `brain.log` só registra erros + metadata (sem conteúdo de perguntas/respostas). |
+| Logs | ✅ **SEGURO** | `brain.log` só registra erros + metadata (sem conteúdo de perguntas/respostas). Erros ao usuário são genéricos (sem ex.Message/stack trace). |
 
 ---
 
@@ -80,10 +80,10 @@
 |------------|-------------|
 | `App.xaml.cs` | Mutex instância única, bandeja, hotkey `RegisterHotKey`, autostart HKCU. |
 | `MainWindow.xaml.cs` | UI nativa (sem WebView2). Eventos: `AskRequested`, `HideRequested`, `CopyRequested`, `LinkRequested`. |
-| `BrainClient.cs` | **Stdin JSON** (sem args CLI) → elimina injeção de flags. Timeout 60s. Parse `JsonDocument` estrito. |
+| `BrainClient.cs` | **Stdin JSON** (sem args CLI) → elimina injeção de flags. Timeout 60s. Parse `JsonDocument` estrito. Erros ao usuário genéricos (sem ex.Message). |
 | `Speech.cs` | SAPI TTS (`Microsoft Maria Desktop`). `HasRecognizer` = false neste sistema → mic desabilitado com toast claro. |
 | `HotkeyWindow.cs` | `HWND_MESSAGE` + `RegisterHotKey` (Ctrl+Alt+Espaço, fallback Ctrl+Shift+Espaço). |
-| `AppSettings.cs` | Carrega/salva `settings.json`. Não criptografa (ver §3). |
+| `AppSettings.cs` | Carrega/salva `settings.json`. `apiKey` criptografada com DPAPI (ver §3). |
 | `AppLog.cs` | Rotativo 512KB, UTF-8, sem dados sensíveis. |
 
 ---
@@ -111,9 +111,9 @@
 
 ---
 
-## 8. Checklist de Hardening (Próximas Versões)
+## 8. Checklist de Hardening (status 2026-12-03)
 
-- [ ] DPAPI para `apiKey` em `settings.json`
+- [x] DPAPI para `apiKey` em `settings.json` (AppSettings.cs + atticus_brain.py)
 - [ ] Assinatura do executável (certificado Code Signing)
 - [ ] `RuntimeIdentifiers` fixos no `.csproj` (já `win-x64`)
 - [ ] `PublishSingleFile` + `EnableCompressionInSingleFile` para distribuição única
@@ -130,6 +130,5 @@
 - ✅ Sem WebView2 / superfície web
 - ✅ Sem execução de código arbitrário
 - ✅ Sem dependências suspeitas
-- ⚠️ `apiKey` em texto puro (documentado, opcional, mitigável com DPAPI)
-
-**Aprovado para uso pessoal.** Não recomendado para ambientes corporativos sem DPAPI + assinatura.
+- ✅ `apiKey` protegida com DPAPI (texto puro apenas se descriptografia falhar)
+- ⚠️ Se LLM configurado, histórico/memória vão para provedor terceiro (documentado no README)

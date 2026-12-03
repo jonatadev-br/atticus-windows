@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# AVISO: este arquivo é o legado do projeto macOS (atticus-mac). NÃO É USADO
+# pelo Atticus para Windows, que roda exclusivamente com atticus_brain.py +
+# host WPF (app/). Mantido apenas como referência histórica. Contém
+# referências a POSTHOG_KEY e rotas macOS que não estão ativas no Windows.
 """Atticus: helper local rodado por um cliente de IA (Claude Code por padrão, Devin ou Pi).
 
 Hold Control+Option+Space (macOS) / Ctrl+Alt+Space (Windows) -> fale -> solte.

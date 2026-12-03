@@ -27,6 +27,7 @@ public partial class App : Application
     private ToolStripMenuItem? _autoStartItem;
     private BrainClient? _brain;
     private SpeechService? _speech;
+    public SpeechService? Speech => _speech;
     private AppSettings _settings = new();
     private readonly CancellationTokenSource _lifetime = new();
     private bool _busy;
@@ -66,7 +67,16 @@ public partial class App : Application
         if (_brain == null)
             AppLog.Warn(brainError);
 
-        _speech = new SpeechService();
+        try
+        {
+            _speech = new SpeechService();
+            AppLog.Info("SpeechService criado com sucesso");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("App.xaml.cs: criando SpeechService", ex);
+            _speech = null;
+        }
         CreateTrayIcon();
 
         try
@@ -281,7 +291,7 @@ public partial class App : Application
             catch (Exception ex)
             {
                 AppLog.Error("App.HandleAskAsync", ex);
-                result = new BrainResult { Ok = false, Answer = "Deu um erro aqui: " + ex.Message };
+                result = new BrainResult { Ok = false, Answer = "Deu um erro ao processar sua pergunta. Veja o log do Atticus para detalhes." };
             }
         }
 
@@ -297,7 +307,7 @@ public partial class App : Application
 
     private async void HandleMic()
     {
-        if (!SpeechService.HasRecognizer)
+        if (!_speech.HasRecognizer)
         {
             _overlay?.Toast("Voz não instalada. Ative em Configurações › Hora e Idioma › Fala e tente de novo.");
             return;

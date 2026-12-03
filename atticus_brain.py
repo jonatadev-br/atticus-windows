@@ -563,10 +563,36 @@ def ddg_answer(question):
     return None
 
 
+_DPPI_PREFIX = "DPPI:"
+
+
+def _dpapi_decrypt(encrypted_text):
+    """Descriptografa uma string protegida por DPAPI (mesma proteção usada pelo C#)."""
+    if not encrypted_text or not encrypted_text.startswith(_DPPI_PREFIX):
+        return encrypted_text
+    import ctypes.wintypes as _wt
+
+    crypt32 = ctypes.windll.crypt32
+    blob_in = _wt.DATA_BLOB()
+    blob_out = _wt.DATA_BLOB()
+    try:
+        data = base64.b64decode(encrypted_text[len(_DPPI_PREFIX):])
+        blob_in.pbData = ctypes.c_char_p(data)
+        blob_in.cbData = len(data)
+        if crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)):
+            result = ctypes.string_at(blob_out.pbData, blob_out.cbData).decode("utf-8", "replace")
+            crypt32.LocalFree(blob_out.pbData)
+            return result
+    except Exception:
+        pass
+    return ""
+
+
 def llm_settings():
     cfg = settings().get("llm", {}) or {}
     base = str(cfg.get("baseUrl") or os.environ.get("ATTICUS_LLM_BASE") or "").strip()
     key = str(cfg.get("apiKey") or os.environ.get("ATTICUS_LLM_KEY") or "").strip()
+    key = _dpapi_decrypt(key) if key else key
     model = str(cfg.get("model") or os.environ.get("ATTICUS_LLM_MODEL") or "").strip()
     return base.rstrip("/"), key, model
 
@@ -680,8 +706,13 @@ _ALLOWED = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Add, ast.S
             ast.Mult, ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.FloorDiv)
 
 
-def safe_math(expression):
+_MAX_MATH_CHARS = 200
+
+
+def _safe_math_raw(expression):
     expression = expression.replace("×", "*").replace("÷", "/").replace(",", ".").replace("^", "**")
+    if len(expression) > _MAX_MATH_CHARS:
+        raise ValueError("expressão muito longa")
     tree = ast.parse(expression, mode="eval")
 
     def walk(node):
@@ -697,6 +728,10 @@ def safe_math(expression):
             return str(int(round(value)))
         return f"{value:.6g}"
     return str(value)
+
+
+def safe_math(expression):
+    return call_with_timeout(_safe_math_raw, 8, expression)
 
 
 def percent_of(text):
@@ -1008,7 +1043,7 @@ def run(text):
         return handle(text)
     except Exception as exc:  # nunca deixa o app sem resposta
         log.exception("handle falhou")
-        return {"ok": False, "answer": f"Erro interno: {exc}", "speak": None, "source": "error", "version": VERSION}
+        return {"ok": False, "answer": "Erro interno do Atticus. Veja o log em brain.log para detalhes.", "speak": None, "source": "error", "version": VERSION}
 
 
 def selftest():

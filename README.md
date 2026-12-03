@@ -82,6 +82,7 @@ Edite `%LOCALAPPDATA%\Atticus\settings.json`:
 
 - **Sem chave?** Funciona no modo gratuito (Wikipédia + DDG).
 - **Quer outro provedor?** Mude `baseUrl` (ex: `https://api.anthropic.com`, `https://generativelanguage.googleapis.com`).
+- **⚠️ Privacidade com LLM:** se configurar uma chave de IA, as últimas 6 trocas (pergunta + resposta) e os fatos salvos na memória são enviados para o provedor configurado junto com sua pergunta. Para respostas 100% locais, mantenha o modo gratuito (sem `apiKey`).
 
 ---
 

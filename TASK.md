@@ -1,35 +1,16 @@
-# TASK — Atticus para Windows: entrega funcional + auditoria
+# TASK — Auditoria e remediação de segurança (atticus-windows v1.0.0)
 
-## GOAL
-Entregar o Atticus-Windows funcionando de verdade no PC do usuário (Jonatã):
-overlay por atalho global, perguntas reais respondidas, comandos do Windows,
-voz (TTS), configuração, instalador — e uma auditoria final de bugs e segurança.
+GOAL: aplicar correções de segurança aprovadas na auditoria Modo 1 (somente leitura já feita).
 
-> **Handoff detalhado e estado exato: `NOTA-AGENTE.md`.**
+## Passos (checkboxes)
+- [x] 1. Criar branch de correção (não há .git local; não é um clone — commit/push só após clonar jonatadev-br/atticus-windows)
+- [x] 2. DPAPI para apiKey em AppSettings.cs (salvar criptografado, carregar descriptografado)
+- [x] 3. DPAPI descriptografia de apiKey em atticus_brain.py (ctypes CryptUnprotectData)
+- [x] 4. safe_math: limite de 200 chars + timeout de 8s (call_with_timeout)
+- [x] 5. Mensagens de erro genéricas (sem ex.Message/stack trace) em BrainClient.cs, App.xaml.cs, atticus_brain.py
+- [x] 6. Aviso no header de atticus.py (legado, não usado no Windows)
+- [x] 7. Documentar envio de histórico/memória para LLM terceiro (README.md + AUDITORIA.md)
+- [x] 8. Validação: `atticus_brain.py --selftest` = 8/8 OK; `dotnet build -c Release` = 0 erros
+- [ ] 9. Commit + push (bloqueado: pasta local não é clone do GitHub; clonar jonatadev-br/atticus-windows primeiro)
 
-## Estado de partida
-- Repo: jonatadev-br/atticus-windows, commit 1eb9ceb (worktree limpo)
-- WPF + WebView2 builda; `--ask` era eco fixo; overlay não abria (hotkey/estado)
-- WebView2 Runtime instalado (158.0.4370.45); .NET 8 SDK; Python 3.15.2
-- Sem reconhecedor de voz instalado no Windows (só TTS pt-BR Maria)
-
-## Plano
-- [x] 1. TASK.md + auditoria do estado atual
-- [x] 2. Cérebro Python Windows (`atticus_brain.py`)
-- [ ] 3. Testes unitários do cérebro (`tests/test_brain.py`)
-- [x] 4. Host C# reescrito (instância única, hotkey, IPC seguro, log)
-- [x] 5. UI patchada (PT-BR, toast, Escape, pre-wrap)
-- [ ] 5b. **BLOQUEIO:** WebView2 não pinta a UI (card preto vazio). Ver NOTA-AGENTE.md §2
-- [ ] 6. Build + publish em `dist/Atticus`
-- [ ] 7. Teste E2E real com screenshot (hotkey → pergunta → resposta)
-- [ ] 8. Voz: TTS ok; validar mensagem clara quando não há reconhecedor
-- [ ] 9. Instalador (`Instalar.ps1`), atalho, autostart opcional, README Windows
-- [ ] 10. AUDITORIA.md (bugs + segurança, com correções aplicadas)
-- [ ] 11. Commit + push no GitHub
-
-## NOW
-Passo 5b — diagnosticar render do WebView2:
-1) HTML mínimo ("TESTE WEBVIEW2") para isolar;
-2) se continuar preto, testar flags de compositor (swiftshader/DComp);
-3) se falhar em 2 rodadas, **plano B: UI nativa WPF** (garantido).
-Comandos de teste no NOTA-AGENTE.md §3.
+## NOW: pausado no passo 9 — aguardando decisão do usuário sobre clonar o repo para commit/push

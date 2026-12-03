@@ -221,7 +221,7 @@ internal sealed class BrainClient
         {
             AppLog.Error("BrainClient.AskAsync", ex);
             TryKill(process);
-            return new BrainResult { Ok = false, Answer = "Falha ao executar o cérebro: " + ex.Message };
+            return new BrainResult { Ok = false, Answer = "Falha ao executar o cérebro. Veja o log em " + AppLog.LogPath };
         }
     }
 
