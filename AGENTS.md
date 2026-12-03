@@ -64,7 +64,15 @@
 ## Próximos passos
 
 - `tests/test_brain.py` — testes unitários do cérebro Python.
-- E2E real: hotkey → digitar pergunta → resposta + TTS + screenshot.
+
+## E2E realizado (2026-12-03)
+
+- Atalho `Ctrl+Alt+Espaço` abriu o overlay (script em `C:\Users\Acer\AppData\Local\Temp\zyvo\e2e_hotkey.ps1`).
+- Pergunta "que horas são" digitada via SendKeys e enviada com Enter (script `e2e_type.ps1`).
+- Resultado: `ask: 14 chars, 1585 ms, fonte=local, ok=True` em `app.log`.
+- TTS ativo: "voz: Microsoft Maria Desktop".
+- Overlay escondeu após a resposta (comportamento normal).
+- E2E aprovado: hotkey → pergunta → resposta + TTS funcionando ponta a ponta.
 
 ## Ambiente
 
