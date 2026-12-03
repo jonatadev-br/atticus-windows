@@ -363,6 +363,230 @@ def screenshot():
 
 
 # --------------------------------------------------------------------------
+# Automação de mouse (Windows API via ctypes) — nova funcionalidade
+# --------------------------------------------------------------------------
+
+if user32:
+    # Flags de SendInput / mouse_event
+    MOUSEEVENTF_MOVE = 0x0001
+    MOUSEEVENTF_LEFTDOWN = 0x0002
+    MOUSEEVENTF_LEFTUP = 0x0004
+    MOUSEEVENTF_RIGHTDOWN = 0x0008
+    MOUSEEVENTF_RIGHTUP = 0x0010
+    MOUSEEVENTF_MIDDLEDOWN = 0x0020
+    MOUSEEVENTF_MIDDLEUP = 0x0040
+    MOUSEEVENTF_ABSOLUTE = 0x8000
+    MOUSEEVENTF_WHEEL = 0x0800
+
+    # Structs para SendInput
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_long),
+            ("dy", ctypes.c_long),
+            ("mouseData", ctypes.c_ulong),
+            ("dwFlags", ctypes.c_ulong),
+            ("time", ctypes.c_ulong),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _INPUT(ctypes.Structure):
+        class _UNION(ctypes.Union):
+            _fields_ = [("mi", _MOUSEINPUT)]
+
+        _anonymous_ = ("_union",)
+        _fields_ = [("type", ctypes.c_ulong), ("_union", _UNION)]
+
+    def _send_input(*inputs):
+        """Envia uma lista de estruturas INPUT para a API do Windows."""
+        n_inputs = len(inputs)
+        array = (_INPUT * n_inputs)(*inputs)
+        size = ctypes.sizeof(_INPUT)
+        user32.SendInput(n_inputs, ctypes.byref(array), size)
+
+    def _abs_coord(x, y):
+        """Converte coordenadas de tela para coordenadas absolutas (0-65535)."""
+        sx = user32.GetSystemMetrics(0)  # largura da tela
+        sy = user32.GetSystemMetrics(1)  # altura da tela
+        ax = int(x * 65535 / sx) if sx else 0
+        ay = int(y * 65535 / sy) if sy else 0
+        return ax, ay
+
+    def get_cursor_pos():
+        """Retorna (x, y) da posição atual do cursor do mouse."""
+        pt = ctypes.wintypes.POINT()
+        if user32.GetCursorPos(ctypes.byref(pt)):
+            return pt.x, pt.y
+        return None
+
+    def mouse_move(x, y):
+        """Move o cursor para a posição absoluta (x, y) em pixels da tela."""
+        ax, ay = _abs_coord(x, y)
+        inp = _INPUT()
+        inp.type = 0  # INPUT_MOUSE
+        inp._union.mi.dx = ax
+        inp._union.mi.dy = ay
+        inp._union.mi.mouseData = 0
+        inp._union.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+        inp._union.mi.time = 0
+        inp._union.mi.dwExtraInfo = None
+        _send_input(inp)
+        return f"Mouse movido para ({x}, {y})."
+
+    def mouse_click(x=None, y=None, button="left", clicks=1):
+        """Clica (ou move+clica) na posição (x, y). button: left|right|middle."""
+        if x is not None and y is not None:
+            mouse_move(x, y)
+            time.sleep(0.05)
+        down_flag = {"left": MOUSEEVENTF_LEFTDOWN,
+                     "right": MOUSEEVENTF_RIGHTDOWN,
+                     "middle": MOUSEEVENTF_MIDDLEDOWN}[button]
+        up_flag = {"left": MOUSEEVENTF_LEFTUP,
+                   "right": MOUSEEVENTF_RIGHTUP,
+                   "middle": MOUSEEVENTF_MIDDLEUP}[button]
+        for _ in range(max(1, min(clicks, 10))):
+            inp_down = _INPUT()
+            inp_down.type = 0
+            inp_down._union.mi.dx = 0
+            inp_down._union.mi.dy = 0
+            inp_down._union.mi.mouseData = 0
+            inp_down._union.mi.dwFlags = down_flag
+            inp_down._union.mi.time = 0
+            inp_down._union.mi.dwExtraInfo = None
+            inp_up = _INPUT()
+            inp_up.type = 0
+            inp_up._union.mi.dx = 0
+            inp_up._union.mi.dy = 0
+            inp_up._union.mi.mouseData = 0
+            inp_up._union.mi.dwFlags = up_flag
+            inp_up._union.mi.time = 0
+            inp_up._union.mi.dwExtraInfo = None
+            _send_input(inp_down, inp_up)
+            time.sleep(0.06)
+        pos = get_cursor_pos() or (x, y)
+        return f"Clique({button} x{clicks}) em {pos} executado."
+
+    def mouse_drag(x1, y1, x2, y2, button="left"):
+        """Arrasta o mouse de (x1, y1) para (x2, y2) com o botão pressionado."""
+        mouse_move(x1, y1)
+        time.sleep(0.05)
+        down_flag = {"left": MOUSEEVENTF_LEFTDOWN,
+                     "right": MOUSEEVENTF_RIGHTDOWN,
+                     "middle": MOUSEEVENTF_MIDDLEDOWN}[button]
+        up_flag = {"left": MOUSEEVENTF_LEFTUP,
+                   "right": MOUSEEVENTF_RIGHTUP,
+                   "middle": MOUSEEVENTF_MIDDLEUP}[button]
+        inp_down = _INPUT()
+        inp_down.type = 0
+        inp_down._union.mi.dwFlags = down_flag
+        inp_down._union.mi.dwExtraInfo = None
+        inp_move = _INPUT()
+        inp_move.type = 0
+        ax, ay = _abs_coord(x2, y2)
+        inp_move._union.mi.dx = ax
+        inp_move._union.mi.dy = ay
+        inp_move._union.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+        inp_move._union.mi.dwExtraInfo = None
+        inp_up = _INPUT()
+        inp_up.type = 0
+        inp_up._union.mi.dwFlags = up_flag
+        inp_up._union.mi.dwExtraInfo = None
+        _send_input(inp_down, inp_move, inp_up)
+        time.sleep(0.05)
+        return f"Arrastou de ({x1},{y1}) para ({x2},{y2}) com botão {button}."
+
+    def mouse_scroll(clicks):
+        """Roda a roda do mouse (positivo = cima, negativo = baixo)."""
+        inp = _INPUT()
+        inp.type = 0
+        inp._union.mi.dx = 0
+        inp._union.mi.dy = 0
+        inp._union.mi.mouseData = clicks
+        inp._union.mi.dwFlags = MOUSEEVENTF_WHEEL
+        inp._union.mi.time = 0
+        inp._union.mi.dwExtraInfo = None
+        _send_input(inp)
+        return f"Roda do mouse movida {clicks}."
+
+else:
+    get_cursor_pos = mouse_move = mouse_click = mouse_drag = mouse_scroll = None
+
+
+def draw_ball_in_paint():
+    """Abre o Paint e tenta desenhar uma bola (círculo) usando automação de mouse.
+
+    As coordenadas são aproximadas para uma tela 1366x768 ou similar. Se a tela
+    for diferente, a bola pode ficar fora do lugar — use 'mova o mouse' + 'clique'
+    + 'arraste' para ajustar manualmente.
+    """
+    if not user32:
+        return "Automação de mouse não disponível neste sistema."
+
+    # Abre o Paint
+    open_target("mspaint")
+    time.sleep(2.5)
+
+    sx = user32.GetSystemMetrics(0)
+    sy = user32.GetSystemMetrics(1)
+
+    # Posições aproximadas da interface do Paint (Windows 10/11, tela padrão)
+    # Ferramenta Elipse: geralmente na faixa de pincéis/forms, perto da esquerda
+    ellipse_x = int(sx * 0.10)
+    ellipse_y = int(sy * 0.16)
+
+    # Centro da área de desenho e raio da bola
+    center_x = int(sx * 0.45)
+    center_y = int(sy * 0.55)
+    radius = int(min(sx, sy) * 0.12)
+
+    try:
+        # Clica na ferramenta Elipse
+        mouse_click(ellipse_x, ellipse_y, "left", 1)
+        time.sleep(0.4)
+
+        # Arraste com SHIFT pressionado para desenhar círculo perfeito
+        # Segura SHIFT
+        inp_shift_down = _INPUT()
+        inp_shift_down.type = 1  # INPUT_KEYBOARD
+        inp_shift_down._union.ki = _KEYBDINPUT(0xA0, 0, 0, 0, None)  # VK_LSHIFT
+        _send_input(inp_shift_down)
+        time.sleep(0.1)
+
+        # Arrasta do canto superior esquerdo para o inferior direito do círculo
+        mouse_drag(
+            center_x - radius, center_y - radius,
+            center_x + radius, center_y + radius,
+            "left",
+        )
+
+        # Solta SHIFT
+        inp_shift_up = _INPUT()
+        inp_shift_up.type = 1
+        inp_shift_up._union.ki = _KEYBDINPUT(0xA0, 0, 0x0002, 0, None)  # KEYEVENTF_KEYUP
+        _send_input(inp_shift_up)
+        time.sleep(0.2)
+
+        return (
+            "Abra o Paint e tentei desenhar uma bola com a ferramenta Elipse. "
+            "Se não apareceu, use os comandos 'mova o mouse', 'clique' e 'arraste' "
+            "para ajustar as coordenadas da sua tela."
+        )
+    except Exception as exc:
+        log.warning("draw_ball_in_paint falhou: %s", exc)
+        return "Não consegui desenhar a bola automaticamente. Use 'mova o mouse', 'clique' e 'arraste'."
+
+
+# Struct de teclado para SHIFT (usado por draw_ball_in_paint)
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+# --------------------------------------------------------------------------
 # Aplicativos
 # --------------------------------------------------------------------------
 
@@ -750,11 +974,12 @@ def percent_of(text):
 
 HELP_TEXT = ("Posso abrir apps e sites, pesquisar na web, tirar print, bloquear o PC, "
              "controlar volume e música, minimizar/maximizar/fechar janelas, anotar coisas, "
-             "fazer contas e responder perguntas. Exemplos:\n"
+             "fazer contas e responder perguntas. Automação de mouse: mova o mouse, clique, "
+             "arraste e desenhe uma bola no Paint. Exemplos:\n"
              "• “abre o chrome” · “pesquisa clima em São Paulo”\n"
              "• “tira um print” · “bloqueia o pc” · “volume 30”\n"
-             "• “minimiza o chrome” · “anota comprar café”\n"
-             "• “quanto é 15% de 320” · “quem foi Santos Dumont”")
+             "• “mova o mouse para 500, 400” · “clique” · “arraste de 100,100 para 300,300”\n"
+             "• “desenhe uma bola no paint” · “posição do mouse” · “roda do mouse 5”")
 
 MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
           "agosto", "setembro", "outubro", "novembro", "dezembro"]
@@ -860,6 +1085,55 @@ def handle(text, raw_original=None):
         if user32 and user32.LockWorkStation():
             return reply("Bloqueando o PC.")
         return reply("Não consegui bloquear a estação.")
+
+    # --- automação de mouse -------------------------------------------------
+    if re.search(r"\b(posição|posicao|onde está|onde esta|cursor do)\b.*\b(mouse|cursor)\b", n):
+        if get_cursor_pos:
+            pos = get_cursor_pos()
+            if pos:
+                return reply(f"O mouse está em ({pos[0]}, {pos[1]}).")
+        return reply("Não consegui ler a posição do mouse.")
+
+    match = re.match(r"(mova|mover|posicione|posicionar)\b.*\b(mouse|cursor)\b.*(?:para|a)\s*(\d{1,4})\s*[,;]\s*(\d{1,4})", n)
+    if match:
+        if mouse_move:
+            x, y = int(match.group(3)), int(match.group(4))
+            return reply(mouse_move(x, y))
+        return reply("Automação de mouse não disponível neste sistema.")
+
+    match = re.match(r"(clique|clicar|clique duplo|clique direito|botão direito)\b(.*)", n)
+    if match:
+        if not mouse_click:
+            return reply("Automação de mouse não disponível neste sistema.")
+        rest = match.group(2).strip()
+        button = "right" if re.search(r"direito|direita", rest) else "left"
+        clicks = 2 if re.search(r"duplo", rest) else 1
+        # tenta extrair coordenadas
+        coord = re.search(r"(\d{1,4})\s*[,;]\s*(\d{1,4})", rest)
+        if coord:
+            x, y = int(coord.group(1)), int(coord.group(2))
+            return reply(mouse_click(x, y, button, clicks))
+        return reply(mouse_click(None, None, button, clicks))
+
+    match = re.match(r"(arraste|arrastar|drag)\b.*(?:de|de )\s*(\d{1,4})\s*[,;]\s*(\d{1,4})\s*(?:para|a)\s*(\d{1,4})\s*[,;]\s*(\d{1,4})", n)
+    if match:
+        if not mouse_drag:
+            return reply("Automação de mouse não disponível neste sistema.")
+        x1, y1, x2, y2 = (int(match.group(i)) for i in range(2, 6))
+        return reply(mouse_drag(x1, y1, x2, y2, "left"))
+
+    if re.search(r"\b(roda|scroll|rolar)\b.*\b(mouse|mouse)\b", n):
+        if mouse_scroll:
+            match = re.search(r"(\-?\d{1,3})", n)
+            clicks = int(match.group(1)) if match else 3
+            return reply(mouse_scroll(clicks))
+        return reply("Automação de mouse não disponível neste sistema.")
+
+    if re.search(r"\b(desenhe|desenhar|desenhe uma|faz uma|faz uma bola)\b.*\b(bola|circulo|círculo)\b.*\b(paint|desenho)\b", n) or \
+       re.search(r"\b(desenhe uma bola no paint)\b", n):
+        if draw_ball_in_paint:
+            return reply(draw_ball_in_paint())
+        return reply("Automação de mouse não disponível neste sistema.")
 
     # --- volume e mídia ---------------------------------------------------
     if re.search(r"\b(muta|mutar|silencia|silenciar|sem som)\b", n):

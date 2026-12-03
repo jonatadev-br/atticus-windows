@@ -45,10 +45,23 @@
 - STT via WinRT (`Windows.Media.SpeechRecognition`) — funciona com pacote
   `Language.Speech~~~pt-BR` já instalado no Windows.
 
+## Automação de mouse (2026-12-03, PUBLICADO)
+
+- Novas funções em `atticus_brain.py` via ctypes `SendInput` (user32.dll):
+  - `get_cursor_pos()`, `mouse_move(x, y)`, `mouse_click(x, y, button, clicks)`, `mouse_drag(x1,y1,x2,y2,button)`, `mouse_scroll(clicks)`
+  - `draw_ball_in_paint()`: abre o Paint e tenta desenhar uma bola (círculo) com a ferramenta Elipse + SHIFT
+- Comandos reconhecidos pelo `handle()`:
+  - "posição do mouse", "mova o mouse para X,Y", "clique" / "clique duplo" / "clique direito X,Y", "arraste de X1,Y1 para X2,Y2", "roda do mouse N", "desenhe uma bola no paint"
+- HELP_TEXT atualizado com exemplos de mouse.
+- Bug corrigido: índices de grupo no regex de "mova o mouse" (grupo 3/4, não 2/3).
+- Validação: `python atticus_brain.py --selftest` = 8/8 OK; parsing dos comandos OK; `dotnet publish -c Release -r win-x64` = 0 erros.
+- Teste E2E: "desenhe uma bola no paint" → `ask: 25 chars, 4945 ms, fonte=local, ok=True`. Paint aberto + automação executada.
+- Instalado em `%LOCALAPPDATA%\Atticus\App\` e em execução.
+
 ## Auditoria de segurança (2026-12-03, Modo 1 → Modo 3 aplicado, PUBLICADO)
 
 - Escopo: `app/` (WPF/C#) + `atticus_brain.py` + `Instalar.ps1` + `AUDITORIA.md` existente.
-- Correções aplicadas, verificadas e publicadas em jonatadev-br/atticus-windows (commit 7df5943, push main):
+- Correções aplicadas, verificadas e publicadas em jonatadev-br/atticus-windows:
   1. DPAPI (`ProtectedData`, CurrentUser) para `apiKey` em `settings.json` — `AppSettings.cs` criptografa ao salvar, descriptografa ao carregar; `atticus_brain.py` descriptografa via ctypes `CryptUnprotectData` (mesmo usuário).
   2. `safe_math`: limite de 200 chars + timeout de 8s (`call_with_timeout`).
   3. Erros ao usuário genéricos (sem `ex.Message`/stack trace) em `BrainClient.cs`, `App.xaml.cs`, `atticus_brain.py`.
@@ -58,12 +71,8 @@
   7. `app/App.xaml.cs`: `!_speech.HasRecognizer` → `!SpeechService.HasRecognizer` (propriedade estática no clone).
   8. `Instalar.ps1`: caracteres acentuados removidos (PowerShell 5.1 não parseia UTF-8 sem BOM).
 - Validação: `python atticus_brain.py --selftest` = 8/8 OK; `dotnet publish -c Release -r win-x64` = 0 erros.
-- Instalado em `%LOCALAPPDATA%\Atticus\App\` e em execução (PID 4732, Responding = True).
+- Instalado em `%LOCALAPPDATA%\Atticus\App\` e em execução.
 - Risco geral: BAIXO (conforme `AUDITORIA.md` atualizado).
-
-## Próximos passos
-
-- `tests/test_brain.py` — testes unitários do cérebro Python.
 
 ## E2E realizado (2026-12-03)
 
@@ -73,7 +82,19 @@
 - TTS ativo: "voz: Microsoft Maria Desktop".
 - Overlay escondeu após a resposta (comportamento normal).
 - E2E aprovado: hotkey → pergunta → resposta + TTS funcionando ponta a ponta.
-- Solicitado: desenhar uma bola no Paint via Atticus. Fornecido script `desenhar_bola.ps1` (Temp\zyvo) + passo a passo manual. Atticus abre o Paint com "abre o paint", mas não desenha diretamente (sem automação de mouse integrada).
+- E2E automação de mouse: "desenhe uma bola no paint" → `ask: 25 chars, 4945 ms, fonte=local, ok=True`.
+
+## Próximos passos
+
+- `tests/test_brain.py` — testes unitários do cérebro Python.
+
+## Ambiente
+
+- Jonatã (pt-BR). Windows 10 19044, .NET 8.0.428, Python 3.15.2
+  (`C:\Users\Acer\AppData\Local\Python\bin\python.exe`).
+- Sem reconhecedor de fala SAPI (só TTS pt-BR). STT via WinRT funciona.
+- HDD mecânico (boot lento).
+- Bash do zyvo é Git Bash: usar `powershell.exe -NoProfile -Command "..."` para cmdlets.
 
 ## Ambiente
 

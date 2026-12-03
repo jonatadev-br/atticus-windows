@@ -1,16 +1,16 @@
-# TASK — Auditoria e remediação de segurança (atticus-windows v1.0.0)
+# TASK — Automação de mouse no atticus-windows
 
-GOAL: aplicar correções de segurança aprovadas na auditoria Modo 1 (somente leitura já feita).
+GOAL: adicionar automação de mouse (mover, clicar, arrastar, desenhar bola no Paint) ao atticus-windows.
 
-## Passos (checkboxes)
-- [x] 1. Criar branch de correção (não há .git local; não é um clone — commit/push só após clonar jonatadev-br/atticus-windows)
-- [x] 2. DPAPI para apiKey em AppSettings.cs (salvar criptografado, carregar descriptografado)
-- [x] 3. DPAPI descriptografia de apiKey em atticus_brain.py (ctypes CryptUnprotectData)
-- [x] 4. safe_math: limite de 200 chars + timeout de 8s (call_with_timeout)
-- [x] 5. Mensagens de erro genéricas (sem ex.Message/stack trace) em BrainClient.cs, App.xaml.cs, atticus_brain.py
-- [x] 6. Aviso no header de atticus.py (legado, não usado no Windows)
-- [x] 7. Documentar envio de histórico/memória para LLM terceiro (README.md + AUDITORIA.md)
-- [x] 8. Validação: `atticus_brain.py --selftest` = 8/8 OK; `dotnet build -c Release` = 0 erros
-- [ ] 9. Commit + push (bloqueado: pasta local não é clone do GitHub; clonar jonatadev-br/atticus-windows primeiro)
+## Passos
+- [x] 1. Adicionar funções de mouse via ctypes (SendInput) em atticus_brain.py
+- [x] 2. Adicionar comandos: posição do mouse, mova o mouse, clique, arraste, roda, desenhe uma bola no paint
+- [x] 3. Corrigir bug de índices de grupo no regex de "mova o mouse"
+- [x] 4. Atualizar HELP_TEXT com comandos de mouse
+- [x] 5. Validar: selftest 8/8 OK, parsing dos comandos OK
+- [x] 6. dotnet publish OK (0 erros)
+- [x] 7. Instalar e iniciar Atticus com nova versão
+- [x] 8. Teste E2E: "desenhe uma bola no paint" → ask 25 chars, 4945 ms, ok=True
+- [ ] 9. Commit + push (git fetch && git rebase origin/main antes)
 
-## NOW: pausado no passo 9 — aguardando decisão do usuário sobre clonar o repo para commit/push
+## NOW: passo 9 — commit e push
