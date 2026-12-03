@@ -1,0 +1,1061 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""atticus_brain.py — o cérebro do Atticus no Windows.
+
+Sem dependências externas obrigatórias (só a biblioteca padrão; Pillow é
+opcional para captura de tela). Recebe o texto do overlay, decide se é um
+comando do Windows ou uma pergunta, executa/consulta e devolve a resposta.
+
+Protocolo:
+    python atticus_brain.py --ask "texto"     -> imprime a resposta (texto)
+    python atticus_brain.py --json            -> lê {"text": "..."} do stdin
+                                                 e imprime {"ok":..,"answer":..}
+    python atticus_brain.py --selftest        -> checagens offline
+
+Configuração (opcional): %LOCALAPPDATA%\\Atticus\\settings.json
+    {
+      "llm": {"baseUrl": "https://api.openai.com/v1", "apiKey": "...", "model": "gpt-4o-mini"},
+      "user": {"name": "Jonatã"},
+      "voice": {"speak": true},
+      "freeFallback": true,
+      "autoStart": false
+    }
+"""
+
+import ast
+import ctypes
+import ctypes.wintypes as wt
+import datetime as dt
+import json
+import logging
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+
+# Alguns provedores do Windows resolvem IPv6 primeiro e o IPv6 do provedor
+# fica preto: cada requisição HTTP espera o timeout antes de cair para IPv4.
+# Forçar IPv4 aqui deixa as respostas ~50x mais rápidas nesta rede. Desligável
+# com ATTICUS_KEEP_IPV6=1.
+if os.name == "nt" and not os.environ.get("ATTICUS_KEEP_IPV6"):
+    try:
+        import socket as _socket
+
+        _getaddrinfo = _socket.getaddrinfo
+
+        def _ipv4_only(host, port, family=0, type=0, proto=0, flags=0):
+            return _getaddrinfo(host, port, _socket.AF_INET, type, proto, flags)
+
+        _socket.getaddrinfo = _ipv4_only
+    except Exception:  # nunca impede o app de abrir
+        pass
+
+VERSION = "1.0.0"
+
+APPDATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local"), "Atticus")
+SETTINGS_FILE = os.path.join(APPDATA_DIR, "settings.json")
+HISTORY_FILE = os.path.join(APPDATA_DIR, "history.json")
+MEMORY_FILE = os.path.join(APPDATA_DIR, "memory.json")
+NOTES_FILE = os.path.join(APPDATA_DIR, "notes.md")
+LOG_FILE = os.path.join(APPDATA_DIR, "brain.log")
+
+DEFAULT_SETTINGS = {
+    "llm": {"baseUrl": "", "apiKey": "", "model": ""},
+    "user": {"name": ""},
+    "voice": {"speak": True},
+    "freeFallback": True,
+}
+
+USER_AGENT = f"Atticus-Windows/{VERSION}"
+
+os.makedirs(APPDATA_DIR, exist_ok=True)
+logging.basicConfig(
+    filename=LOG_FILE,
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    encoding="utf-8",
+)
+log = logging.getLogger("atticus")
+
+
+# --------------------------------------------------------------------------
+# Texto e configuração
+# --------------------------------------------------------------------------
+
+def strip_accents(text):
+    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+
+
+def norm(text):
+    """Minúsculas, sem acentos, espaços normalizados e pontuação de borda removida."""
+    text = strip_accents(str(text or "")).lower()
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.strip(" .,!?;:")
+
+
+def clean(text):
+    """Normaliza espaços por linha, preservando quebras de linha úteis na resposta."""
+    text = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
+
+
+def load_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except OSError as exc:
+        log.warning("save_json %s: %s", path, exc)
+
+
+def settings():
+    loaded = load_json(SETTINGS_FILE, {})
+    merged = {}
+    for key, value in DEFAULT_SETTINGS.items():
+        if isinstance(value, dict):
+            merged[key] = {**value, **(loaded.get(key) if isinstance(loaded.get(key), dict) else {})}
+        else:
+            merged[key] = loaded.get(key, value)
+    return merged
+
+
+def save_settings(data):
+    save_json(SETTINGS_FILE, data)
+
+
+def history():
+    data = load_json(HISTORY_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def remember_turn(question, answer_text):
+    rows = history()[-40:]
+    rows.append({"q": clean(question)[:2000], "a": clean(answer_text)[:4000], "t": int(time.time())})
+    save_json(HISTORY_FILE, rows[-40:])
+
+
+def memory():
+    data = load_json(MEMORY_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def save_memory(data):
+    save_json(MEMORY_FILE, data)
+
+
+# --------------------------------------------------------------------------
+# API do Windows (ctypes) — sem PowerShell no caminho crítico
+# --------------------------------------------------------------------------
+
+try:
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+except AttributeError:  # não-Windows: mantém importável para testes
+    user32 = shell32 = kernel32 = None
+
+
+VK_VOLUME_MUTE = 0xAD
+VK_VOLUME_DOWN = 0xAE
+VK_VOLUME_UP = 0xAF
+VK_MEDIA_NEXT = 0xB0
+VK_MEDIA_PREV = 0xB1
+VK_MEDIA_STOP = 0xB2
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+SW_MINIMIZE = 6
+SW_MAXIMIZE = 3
+SW_RESTORE = 9
+WM_CLOSE = 0x0010
+
+
+def key(vk, times=1):
+    if not user32:
+        return
+    for _ in range(max(1, min(times, 50))):
+        user32.keybd_event(vk, 0, 0, 0)
+        user32.keybd_event(vk, 0, 2, 0)
+        time.sleep(0.03)
+
+
+def list_windows():
+    """(hwnd, título) das janelas visíveis com título."""
+    if not user32:
+        return []
+    rows = []
+    proto = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def _cb(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value.strip()
+                if title:
+                    rows.append((hwnd, title))
+        return True
+
+    user32.EnumWindows(proto(_cb), 0)
+    return rows
+
+
+def find_windows(query):
+    q = norm(query)
+    if not q:
+        return []
+    hits = []
+    for hwnd, title in list_windows():
+        t = norm(title)
+        if q in t or t in q:
+            hits.append((hwnd, title))
+    return hits
+
+
+def window_action(query, action):
+    hits = find_windows(query)
+    if not hits:
+        return None
+    # prefere a primeira janela cujo título realmente contém o termo
+    q = norm(query)
+    hits.sort(key=lambda row: 0 if q in norm(row[1]) else 1)
+    hwnd, title = hits[0]
+    if action == "minimize":
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+        return f"Minimizei “{title}”."
+    if action == "maximize":
+        user32.ShowWindow(hwnd, SW_MAXIMIZE)
+        return f"Maximizei “{title}”."
+    if action == "restore":
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        return f"Restaurei “{title}”."
+    if action == "focus":
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.SetForegroundWindow(hwnd)
+        return f"Trouxe “{title}” para frente."
+    if action == "close":
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        return f"Fechei “{title}”."
+    return None
+
+
+def minimize_all():
+    """Mostra a área de trabalho (equivalente a Win+D, sem atalho de teclado)."""
+    if not shell32:
+        return False
+    try:
+        shell32.ShellExecuteW(None, "open", "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}", None, None, 1)
+        return True
+    except OSError:
+        return False
+
+
+def open_target(target):
+    """Abre URL, arquivo, pasta ou app registrado no Windows."""
+    target = str(target).strip().strip('"')
+    if not target:
+        raise ValueError("alvo vazio")
+    if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) and not re.match(r"^[a-z]:[\\/]", target, re.I):
+        os.startfile(target)  # protocolo: https:, ms-settings:, spotify:, etc.
+        return
+    if os.path.exists(target):
+        os.startfile(target)
+        return
+    try:
+        os.startfile(target)  # nome registrado (notepad, calc, explorer...)
+    except OSError:
+        subprocess.Popen(target, shell=False)
+
+
+def clipboard_set(text):
+    if not user32 or not kernel32:
+        return False
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+    data = str(text)
+
+    kernel32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.argtypes = [wt.HWND]
+    user32.SetClipboardData.argtypes = [wt.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+
+    if not user32.OpenClipboard(None):
+        return False
+    handle = None
+    try:
+        user32.EmptyClipboard()
+        size = (len(data) + 1) * ctypes.sizeof(ctypes.c_wchar)
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not handle:
+            return False
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            return False
+        source = ctypes.create_unicode_buffer(data)
+        ctypes.memmove(pointer, ctypes.addressof(source), size)
+        kernel32.GlobalUnlock(handle)
+        if user32.SetClipboardData(CF_UNICODETEXT, handle):
+            handle = None  # agora pertence ao Windows
+            return True
+        return False
+    finally:
+        if handle:
+            kernel32.GlobalFree(handle)
+        user32.CloseClipboard()
+
+
+def screenshot():
+    """Salva um PNG em Pictures\\Atticus e abre. Pillow se existir; senão PowerShell."""
+    folder = os.path.join(os.path.expanduser("~"), "Pictures", "Atticus")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, dt.datetime.now().strftime("captura-%Y%m%d-%H%M%S.png"))
+    try:
+        from PIL import ImageGrab  # type: ignore
+
+        ImageGrab.grab(all_screens=True).save(path, "PNG")
+    except Exception:
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+            "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
+            "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+            "$g=[System.Drawing.Graphics]::FromImage($bmp);"
+            "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size);"
+            f"$bmp.Save('{path}',[System.Drawing.Imaging.ImageFormat]::Png)"
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                       capture_output=True, timeout=25, creationflags=0x08000000)
+    if os.path.exists(path):
+        try:
+            os.startfile(path)
+        except OSError:
+            pass
+        return path
+    return None
+
+
+# --------------------------------------------------------------------------
+# Aplicativos
+# --------------------------------------------------------------------------
+
+SHELL_ALIASES = {
+    "chrome": ["chrome", "google chrome", "navegador"],
+    "msedge": ["edge", "microsoft edge"],
+    "firefox": ["firefox"],
+    "brave": ["brave"],
+    "opera": ["opera"],
+    "notepad": ["notepad", "bloco de notas", "notas"],
+    "calc": ["calculadora", "calc"],
+    "explorer": ["explorer", "explorador", "arquivos", "pasta"],
+    "mspaint": ["paint", "pintar"],
+    "word": ["word"],
+    "excel": ["excel"],
+    "powerpnt": ["powerpoint"],
+    "outlook": ["outlook"],
+    "winword": ["winword"],
+    "code": ["vscode", "vs code", "visual studio code", "code"],
+    "spotify": ["spotify"],
+    "discord": ["discord"],
+    "telegram": ["telegram"],
+    "whatsapp": ["whatsapp"],
+    "steam": ["steam"],
+    "cmd": ["cmd", "prompt", "terminal"],
+    "powershell": ["powershell"],
+    "wt": ["windows terminal", "terminal windows"],
+    "taskmgr": ["gerenciador de tarefas", "task manager"],
+    "control": ["painel de controle"],
+}
+
+ALIAS_TO_TARGET = {alias: exe for exe, names in SHELL_ALIASES.items() for alias in names}
+
+URI_ALIASES = {
+    "configuracoes": "ms-settings:",
+    "configuracao": "ms-settings:",
+    "settings": "ms-settings:",
+    "loja": "ms-windows-store:",
+    "store": "ms-windows-store:",
+}
+
+SITE_ALIASES = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "whatsapp web": "https://web.whatsapp.com",
+    "instagram": "https://www.instagram.com",
+    "facebook": "https://www.facebook.com",
+    "twitter": "https://x.com",
+    "x": "https://x.com",
+    "netflix": "https://www.netflix.com",
+    "chatgpt": "https://chatgpt.com",
+    "gemini": "https://gemini.google.com",
+    "maps": "https://maps.google.com",
+    "drive": "https://drive.google.com",
+    "mercado livre": "https://www.mercadolivre.com.br",
+    "mercado libre": "https://www.mercadolivre.com.br",
+}
+
+
+def app_paths_lookup(exe):
+    """Procura o executável em HKLM/HKCU App Paths."""
+    try:
+        import winreg
+
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for sub in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+                        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"):
+                try:
+                    key = winreg.OpenKey(root, rf"{sub}\{exe}.exe")
+                except OSError:
+                    continue
+                try:
+                    value, _ = winreg.QueryValueEx(key, "")
+                    if value and os.path.exists(value):
+                        return value
+                finally:
+                    winreg.CloseKey(key)
+    except (ImportError, OSError):
+        pass
+    return None
+
+
+def launch_app(name):
+    key_name = norm(name)
+    key_name = re.sub(r"^(o|a|os|as|um|uma)\s+", "", key_name)
+    key_name = re.sub(r"\s+(por favor|pfv|agora)$", "", key_name)
+
+    if key_name in URI_ALIASES:
+        open_target(URI_ALIASES[key_name])
+        return f"Abri {key_name}."
+
+    if key_name in SITE_ALIASES:
+        webbrowser.open(SITE_ALIASES[key_name])
+        return f"Abri {key_name} no navegador."
+
+    if re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", key_name):
+        webbrowser.open("https://" + key_name)
+        return f"Abri {key_name}."
+
+    exe = ALIAS_TO_TARGET.get(key_name)
+    if not exe:
+        # qualquer palavra pode ser um app instalado: tenta o nome direto
+        exe = key_name
+
+    resolved = app_paths_lookup(exe) or None
+    if resolved:
+        subprocess.Popen([resolved], close_fds=True)
+        return f"Abri {name}."
+
+    try:
+        os.startfile(exe)
+        return f"Abri {name}."
+    except OSError:
+        pass
+
+    if exe == "calc":
+        try:
+            os.startfile("ms-calculator:")
+            return "Abri a calculadora."
+        except OSError:
+            pass
+
+    return f"Não encontrei o app “{name}” neste PC."
+
+
+def close_app(name):
+    key_name = norm(name)
+    exe = ALIAS_TO_TARGET.get(key_name, key_name)
+    hits = find_windows(key_name) or find_windows(exe)
+    if hits:
+        for hwnd, _ in hits:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        return f"Fechei {name}."
+    try:
+        subprocess.run(["taskkill", "/IM", f"{exe}.exe", "/F"], capture_output=True, timeout=10,
+                       creationflags=0x08000000)
+        return f"Tentei fechar {name}."
+    except (OSError, subprocess.TimeoutExpired):
+        return f"Não achei {name} aberto."
+
+
+# --------------------------------------------------------------------------
+# Busca / conhecimento
+# --------------------------------------------------------------------------
+
+def http_json(url, timeout=12, headers=None):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def http_text(url, timeout=30, headers=None):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def wiki_summary(question):
+    """Resumo da Wikipédia em português para 'quem foi X' / 'o que é X'."""
+    q = re.sub(r"^(o que (e|foi)|quem (foi|e)|me (fale|conte) sobre|define|defina)\s+", "", norm(question))
+    q = re.sub(r"[?.!]+$", "", q).strip()
+    if not q or len(q) > 90:
+        return None
+    try:
+        search = http_json(
+            "https://pt.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=1&srsearch="
+            + urllib.parse.quote(q))
+        hits = search.get("query", {}).get("search", [])
+        if not hits:
+            return None
+        title = hits[0]["title"]
+        page = http_json("https://pt.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title.replace(" ", "_")))
+        extract = clean(page.get("extract", ""))
+        if len(extract) < 40:
+            return None
+        return extract[:700] + ("…" if len(extract) > 700 else "")
+    except (OSError, ValueError, KeyError, urllib.error.URLError):
+        return None
+
+
+def ddg_answer(question):
+    try:
+        data = http_json(
+            "https://api.duckduckgo.com/?format=json&no_html=1&skip_disambig=1&q="
+            + urllib.parse.quote(question))
+        abstract = clean(data.get("AbstractText", ""))
+        if abstract:
+            source = clean(data.get("AbstractSource", ""))
+            return abstract[:700] + (f"\n\n— {source}" if source else "")
+        for topic in data.get("RelatedTopics", [])[:2]:
+            text = clean(topic.get("Text", ""))
+            if text:
+                return text[:500]
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    return None
+
+
+def llm_settings():
+    cfg = settings().get("llm", {}) or {}
+    base = str(cfg.get("baseUrl") or os.environ.get("ATTICUS_LLM_BASE") or "").strip()
+    key = str(cfg.get("apiKey") or os.environ.get("ATTICUS_LLM_KEY") or "").strip()
+    model = str(cfg.get("model") or os.environ.get("ATTICUS_LLM_MODEL") or "").strip()
+    return base.rstrip("/"), key, model
+
+
+def llm_answer(question):
+    base, key, model = llm_settings()
+    if not base or not model:
+        return None
+    cfg = settings()
+    user_name = (cfg.get("user") or {}).get("name") or ""
+    facts = memory().get("facts") or []
+    system = ("Você é o Atticus, um assistente pessoal no Windows do usuário. "
+              "Responda em português do Brasil, direto e útil, no máximo 120 palavras, "
+              "sem markdown pesado e sem repetir a pergunta.")
+    if user_name:
+        system += f" O nome do usuário é {user_name}."
+    if facts:
+        system += " Fatos que ele pediu para lembrar: " + "; ".join(map(str, facts[:10])) + "."
+
+    turns = history()[-6:]
+    messages = []
+    for row in turns:
+        messages.append({"role": "user", "content": row.get("q", "")})
+        messages.append({"role": "assistant", "content": row.get("a", "")})
+    messages.append({"role": "user", "content": question})
+
+    try:
+        lowered = base.lower()
+        if "generativelanguage.googleapis.com" in lowered:
+            url = f"{base}/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(key)}"
+            body = json.dumps({
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": question}]}],
+                "generationConfig": {"maxOutputTokens": 700, "temperature": 0.4},
+            }).encode()
+            req = urllib.request.Request(url, data=body, headers={
+                "content-type": "application/json", "User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.load(resp)
+            parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+            return clean("".join(p.get("text", "") for p in parts)) or None
+
+        if "anthropic" in lowered or model.lower().startswith("claude"):
+            url = base + ("/messages" if not base.endswith("/messages") else "")
+            body = json.dumps({"model": model, "max_tokens": 700, "system": system,
+                               "messages": messages}).encode()
+            req = urllib.request.Request(url, data=body, headers={
+                "content-type": "application/json", "x-api-key": key,
+                "anthropic-version": "2023-06-01", "User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.load(resp)
+            return clean("".join(p.get("text", "") for p in data.get("content", []))) or None
+
+        url = base + ("/chat/completions" if not base.endswith("/chat/completions") else "")
+        body = json.dumps({"model": model, "messages": [{"role": "system", "content": system}] + messages,
+                           "max_tokens": 700, "temperature": 0.4}).encode()
+        req = urllib.request.Request(url, data=body, headers={
+            "content-type": "application/json", "authorization": f"Bearer {key}", "User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.load(resp)
+        choices = data.get("choices") or []
+        if choices:
+            return clean(choices[0].get("message", {}).get("content", "")) or None
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as exc:
+        log.warning("llm falhou: %s", exc)
+    return None
+
+
+def free_llm_answer(question):
+    """Fallback sem chave (text.pollinations.ai). Desligável em settings.freeFallback."""
+    if not settings().get("freeFallback", True):
+        return None
+    prompt = ("Você é o Atticus, assistente pessoal no Windows. Responda em português do Brasil, "
+              "em no máximo 90 palavras, direto e sem markdown: " + question)
+    try:
+        text = http_text("https://text.pollinations.ai/" + urllib.parse.quote(prompt, safe=""), timeout=14)
+        text = clean(text)
+        if not text or text.startswith("{\"error") or len(text) < 2:
+            return None
+        return text[:1200]
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        log.warning("fallback gratuito falhou: %s", exc)
+    return None
+
+
+def web_answer(question):
+    return wiki_summary(question) or ddg_answer(question)
+
+
+def call_with_timeout(fn, seconds, *args):
+    """Executa fn em thread daemon e desiste após `seconds` (protege a UX)."""
+    box = {}
+
+    def target():
+        try:
+            box["value"] = fn(*args)
+        except Exception as exc:  # nunca derruba a thread principal
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return box.get("value")
+
+
+# --------------------------------------------------------------------------
+# Calculadora segura
+# --------------------------------------------------------------------------
+
+_ALLOWED = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Add, ast.Sub,
+            ast.Mult, ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd, ast.FloorDiv)
+
+
+def safe_math(expression):
+    expression = expression.replace("×", "*").replace("÷", "/").replace(",", ".").replace("^", "**")
+    tree = ast.parse(expression, mode="eval")
+
+    def walk(node):
+        if not isinstance(node, _ALLOWED):
+            raise ValueError("expressão não permitida")
+        for child in ast.iter_child_nodes(node):
+            walk(child)
+
+    walk(tree)
+    value = eval(compile(tree, "<calc>", "eval"), {"__builtins__": {}}, {})
+    if isinstance(value, float):
+        if math.isfinite(value) and abs(value - round(value)) < 1e-9:
+            return str(int(round(value)))
+        return f"{value:.6g}"
+    return str(value)
+
+
+def percent_of(text):
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*%\s*(?:de|do|da)\s*(\d+(?:[.,]\d+)?)", text)
+    if not match:
+        return None
+    pct = float(match.group(1).replace(",", "."))
+    total = float(match.group(2).replace(",", "."))
+    value = pct * total / 100
+    return f"{pct:g}% de {total:g} = {value:g}"
+
+
+# --------------------------------------------------------------------------
+# Intenções
+# --------------------------------------------------------------------------
+
+HELP_TEXT = ("Posso abrir apps e sites, pesquisar na web, tirar print, bloquear o PC, "
+             "controlar volume e música, minimizar/maximizar/fechar janelas, anotar coisas, "
+             "fazer contas e responder perguntas. Exemplos:\n"
+             "• “abre o chrome” · “pesquisa clima em São Paulo”\n"
+             "• “tira um print” · “bloqueia o pc” · “volume 30”\n"
+             "• “minimiza o chrome” · “anota comprar café”\n"
+             "• “quanto é 15% de 320” · “quem foi Santos Dumont”")
+
+MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
+          "agosto", "setembro", "outubro", "novembro", "dezembro"]
+WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
+            "sexta-feira", "sábado", "domingo"]
+
+
+def reply(text, source="local"):
+    text = clean(text)
+    remember_turn(_CURRENT.get("q", ""), text)
+    return {"ok": True, "answer": text, "speak": text, "source": source, "version": VERSION}
+
+
+_CURRENT = {}
+
+
+def handle(text, raw_original=None):
+    original = raw_original if raw_original is not None else text
+    raw_original = original
+    n = norm(text)
+    if not n:
+        return reply("Pode falar: o que você precisa?")
+
+    user_name = (settings().get("user") or {}).get("name") or ""
+
+    # --- ajuda / identidade / saudação -----------------------------------
+    if n in ("ajuda", "help", "comandos", "o que voce faz", "o que voce pode fazer",
+             "o que consigo fazer", "me ajuda"):
+        return reply(HELP_TEXT)
+
+    if re.search(r"\bquem (e|foi) voce\b|\bseu nome\b|\bo que voce e\b", n):
+        who = f" prazer, {user_name}" if user_name else ""
+        return reply(f"Sou o Atticus{who} — seu assistente local no Windows. "
+                     "Pergunte ou peça uma ação; diga “ajuda” para ver exemplos.")
+
+    if re.fullmatch(r"(oi|ola|opa|e ai|bom dia|boa tarde|boa noite|tudo bem|hey|hi|hello)( atticus)?", n):
+        when = "Bom dia" if 5 <= dt.datetime.now().hour < 12 else \
+               "Boa tarde" if 12 <= dt.datetime.now().hour < 18 else "Boa noite"
+        return reply(f"{when}{', ' + user_name if user_name else ''}! No que posso ajudar?")
+
+    # --- hora e data ------------------------------------------------------
+    if re.search(r"\b(que horas|hora agora|horas sao|me de a hora)\b", n):
+        return reply("Agora são " + dt.datetime.now().strftime("%H:%M") + ".")
+    if re.search(r"\b(que dia (e|eh) hoje|data de hoje|hoje e que dia|qual a data)\b", n):
+        today = dt.date.today()
+        return reply(f"Hoje é {WEEKDAYS[today.weekday()]}, {today.day} de {MONTHS[today.month - 1]} de {today.year}.")
+
+    # --- memória do usuário ----------------------------------------------
+    match = re.match(r"(?:meu nome e|pode me chamar de|me chama de)\s+(.{2,40})$", n)
+    if match:
+        name = raw_original[match.start(1):match.end(1)].strip().strip(".")
+        cfg = settings()
+        cfg.setdefault("user", {})["name"] = name
+        save_settings(cfg)
+        return reply(f"Combinado, {name}. Vou lembrar do seu nome.")
+    match = re.match(r"(?:lembra|lembre|memoriza|anota que)\s+(?:que\s+)?(.{3,200})$", n)
+    if match:
+        fact = raw_original[match.start(1):match.end(1)].strip()
+        mem = memory()
+        facts = mem.get("facts") if isinstance(mem.get("facts"), list) else []
+        facts = ([fact] + facts)[:50]
+        mem["facts"] = facts
+        save_memory(mem)
+        return reply("Anotado. Vou lembrar disso.")
+
+    # --- notas ------------------------------------------------------------
+    match = re.match(r"(?:anota|anote|adicione a nota|cria uma nota|nova nota)\s+(?:que\s+)?(.{2,500})$", n)
+    if match:
+        note = raw_original[match.start(1):match.end(1)].strip()
+        stamp = dt.datetime.now().strftime("%d/%m %H:%M")
+        with open(NOTES_FILE, "a", encoding="utf-8") as fh:
+            fh.write(f"- [{stamp}] {note}\n")
+        return reply("Anotado: " + note)
+    if re.search(r"\b(minhas notas|mostra as notas|ler notas|ultimas notas)\b", n):
+        try:
+            with open(NOTES_FILE, "r", encoding="utf-8") as fh:
+                lines = [ln.strip() for ln in fh.readlines() if ln.strip()][-8:]
+        except OSError:
+            lines = []
+        return reply("Suas últimas notas:\n" + "\n".join(lines) if lines else "Você ainda não tem notas.")
+
+    # --- contas -----------------------------------------------------------
+    pct = percent_of(n)
+    if pct:
+        return reply(pct)
+    match = re.match(r"^(?:quanto (?:e|eh|fica|da)|calcula|calcule|resultado de)\s+(.+)$", n)
+    expr = match.group(1) if match else None
+    if not expr and re.fullmatch(r"[\d\s.,+\-*/^%()×÷]+", n) and re.search(r"\d\s*[+\-*/^×÷%]\s*\d", n):
+        expr = n
+    if expr:
+        try:
+            return reply("= " + safe_math(expr))
+        except (SyntaxError, ValueError, ZeroDivisionError, TypeError):
+            return reply("Não consegui calcular essa expressão. Tente algo como “quanto é 12 × 8”.")
+
+    # --- captura de tela --------------------------------------------------
+    if re.search(r"\b(print|screenshot|captura|capturar a tela|tirar print|tira print)\b", n):
+        path = screenshot()
+        return reply("Print salvo e aberto em " + path if path else "Não consegui capturar a tela.")
+
+    # --- bloquear ---------------------------------------------------------
+    if re.search(r"\b(bloqueia|bloquear|tranca|trancar)\b.*\b(pc|computador|tela|windows)\b", n):
+        if user32 and user32.LockWorkStation():
+            return reply("Bloqueando o PC.")
+        return reply("Não consegui bloquear a estação.")
+
+    # --- volume e mídia ---------------------------------------------------
+    if re.search(r"\b(muta|mutar|silencia|silenciar|sem som)\b", n):
+        key(VK_VOLUME_MUTE)
+        return reply("Som alternado (mudo/normal).")
+    if re.search(r"\b(aumenta|aumentar|sobe|subir)\b.*\bvolume\b|\bvolume (mais )?alto\b", n):
+        key(VK_VOLUME_UP, 5)
+        return reply("Volume aumentado.")
+    if re.search(r"\b(abaixa|abaixar|diminui|diminuir|baixa)\b.*\bvolume\b|\bvolume (mais )?baixo\b", n):
+        key(VK_VOLUME_DOWN, 5)
+        return reply("Volume diminuído.")
+    match = re.search(r"\bvolume\s+(?:em\s+)?(\d{1,3})\s*%?", n)
+    if match:
+        target = max(0, min(100, int(match.group(1))))
+        key(VK_VOLUME_DOWN, 50)
+        key(VK_VOLUME_UP, round(target / 2))
+        return reply(f"Volume ajustado para ~{target}%.")
+    if re.search(r"\b(pausa|pause|play|toca|despausa|continua)\b.*\b(musica|video|som)\b|\b(pausar|tocar) musica\b", n):
+        key(VK_MEDIA_PLAY_PAUSE)
+        return reply("Play/pause enviado.")
+    if re.search(r"\b(proxima|pula|avanca)\b.*\b(musica|faixa)\b|\bnext\b", n):
+        key(VK_MEDIA_NEXT)
+        return reply("Próxima faixa.")
+    if re.search(r"\b(anterior|volta|voltar)\b.*\b(musica|faixa)\b|\bprevious\b", n):
+        key(VK_MEDIA_PREV)
+        return reply("Faixa anterior.")
+
+    # --- janelas ----------------------------------------------------------
+    if re.search(r"\b(minimiza|minimizar)\b.*\b(tudo|todas)\b|\bmostra(r)? a area de trabalho\b|\barea de trabalho\b", n):
+        return reply("Mostrando a área de trabalho." if minimize_all() else "Não consegui minimizar tudo.")
+
+    match = re.match(r"(minimiza|minimize|maximiza|maximize|fecha|feche|foca|foque|traz|restaura)\s+(?:o|a|os|as)?\s*(.+)$", n)
+    if match:
+        verb, target = match.group(1), match.group(2)
+        target = re.sub(r"\s+(por favor|agora)$", "", target).strip()
+        action = {"minimiza": "minimize", "minimize": "minimize", "maximiza": "maximize",
+                  "maximize": "maximize", "fecha": "close", "feche": "close",
+                  "foca": "focus", "foque": "focus", "traz": "focus", "restaura": "restore"}[verb]
+        if scheduled_app(target) and action == "close":
+            return reply(close_app(target))
+        result = window_action(target, action)
+        return reply(result or f"Não achei uma janela de “{target}” aberta.")
+
+    # --- abrir apps, sites e pastas --------------------------------------
+    match = re.match(r"(abre|abrir|abra|inicia|iniciar|executa|executar|lança|lancar)\s+(?:o|a|os|as)?\s*(.+)$", n)
+    if match:
+        target = re.sub(r"\s+(por favor|pfv|agora)$", "", match.group(2)).strip()
+        if target in ("navegador", "internet", "web"):
+            webbrowser.open("https://www.google.com")
+            return reply("Abri o navegador.")
+        if target.startswith(("downloads", "download", "documentos", "imagens", "fotos",
+                              "area de trabalho", "desktop", "musicas", "videos")):
+            folder = special_folder(target)
+            if folder and os.path.isdir(folder):
+                os.startfile(folder)
+                return reply("Abri a pasta " + os.path.basename(folder) + ".")
+        if re.search(r"\.(com|br|org|net|io|dev|gov|edu)(\b|/)", target):
+            url = target if target.startswith("http") else "https://" + target.replace(" ", "")
+            webbrowser.open(url)
+            return reply("Abrindo " + url)
+        return reply(launch_app(target))
+
+    # --- fechar app -------------------------------------------------------
+    match = re.match(r"(fecha|feche|fechar|encerra|encerrar)\s+(?:o|a|os|as)?\s*(.+)$", n)
+    if match:
+        target = re.sub(r"\s+(por favor|agora)$", "", match.group(2)).strip()
+        return reply(close_app(target))
+
+    # --- clima (antes da busca genérica) ---------------------------------
+    match = re.match(r"(?:clima|tempo|previsao do tempo|previsao)\s+(?:em\s+|de\s+|para\s+|no\s+|na\s+)?(.+)$", n)
+    if match and re.match(r"^(clima|tempo|previsao)", n):
+        city = original[match.start(1):match.end(1)].strip()
+        return reply(weather(city))
+
+    # --- pesquisa / youtube ----------------------------------------------
+    match = re.match(r"(?:pesquisa|pesquise|pesquisar|procura|procure|busca|busque|procurar)\s+(?:por\s+|no google\s+|na web\s+)?(.+)$", n)
+    if match:
+        query = raw_original[match.start(1):match.end(1)].strip()
+        webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(query))
+        quick = wiki_summary(query) if not re.search(r"\b(clima|tempo|noticias?|preco|onde|como)\b", norm(query)) else None
+        extra = f"\n\n{quick}" if quick else ""
+        return reply(f"Pesquisando “{query}” no Google.{extra}")
+
+    match = re.match(r"(?:youtube|no youtube)\s+(.+)$", n)
+    if match:
+        query = raw_original[match.start(1):match.end(1)].strip()
+        webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote(query))
+        return reply(f"Buscando “{query}” no YouTube.")
+
+    if re.search(r"\b(bateria|carregando|nivel da bateria)\b", n):
+        return reply(battery())
+
+    # --- copiar -----------------------------------------------------------
+    match = re.match(r"copia(r)?\s+(?:o texto\s+)?(.+)$", n)
+    if match:
+        value = raw_original[match.start(2):match.end(2)].strip()
+        return reply("Copiado para a área de transferência." if clipboard_set(value)
+                     else "Não consegui copiar para a área de transferência.")
+
+    # --- conhecimento -----------------------------------------------------
+    question = raw_original.strip()
+    entity = bool(re.match(r"^(quem|quem foi|o que (e|foi)|o que significa|qual (e|foi)|define|defina)\b", n))
+    answer_text = wiki_summary(question) if entity else None
+    source = "wiki"
+    if not answer_text:
+        answer_text = call_with_timeout(llm_answer, 20, question)
+        source = "llm"
+    if not answer_text:
+        answer_text = ddg_answer(question)
+        source = "ddg"
+    if not answer_text:
+        answer_text = call_with_timeout(free_llm_answer, 16, question)
+        source = "web"
+    if answer_text:
+        return reply(answer_text, source)
+
+    if re.match(r"^(quem|o que|qual|quando|onde|por que|porque|como)\b", n):
+        return reply("Não achei uma resposta confiável. Tente reformular ou configure uma chave de IA em "
+                     "%LOCALAPPDATA%\\Atticus\\settings.json para respostas completas.")
+    return reply("Não entendi. Diga “ajuda” para ver o que eu faço.")
+
+
+def scheduled_app(name):
+    return norm(name) in ALIAS_TO_TARGET
+
+
+def special_folder(name):
+    folders = {
+        "downloads": os.path.join(os.path.expanduser("~"), "Downloads"),
+        "download": os.path.join(os.path.expanduser("~"), "Downloads"),
+        "documentos": os.path.join(os.path.expanduser("~"), "Documents"),
+        "imagens": os.path.join(os.path.expanduser("~"), "Pictures"),
+        "fotos": os.path.join(os.path.expanduser("~"), "Pictures"),
+        "musicas": os.path.join(os.path.expanduser("~"), "Music"),
+        "videos": os.path.join(os.path.expanduser("~"), "Videos"),
+        "area de trabalho": os.path.join(os.path.expanduser("~"), "Desktop"),
+        "desktop": os.path.join(os.path.expanduser("~"), "Desktop"),
+    }
+    return folders.get(name)
+
+
+def battery():
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-CimInstance Win32_Battery | Select-Object -First 1 EstimateChargeRemaining,BatteryStatus | ConvertTo-Json -Compress)"],
+            capture_output=True, text=True, timeout=15, creationflags=0x08000000)
+        data = json.loads(out.stdout.strip() or "{}")
+        level = data.get("EstimateChargeRemaining")
+        status = data.get("BatteryStatus")
+        if level is None:
+            return "Não consegui ler a bateria."
+        charging = status == 2
+        return f"Bateria em {level}%" + (" e carregando." if charging else "; na bateria.")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "Não consegui ler a bateria."
+
+
+def weather(city):
+    try:
+        data = http_json("https://wttr.in/" + urllib.parse.quote(city) + "?format=j1", timeout=20)
+        current = (data.get("current_condition") or [{}])[0]
+        temp = current.get("temp_C")
+        feels = current.get("FeelsLikeC")
+        desc = ((current.get("lang_pt") or current.get("weatherDesc") or [{}])[0].get("value") or "").strip()
+        humidity = current.get("humidity")
+        if temp is None:
+            return "Não consegui pegar o clima agora."
+        return f"Clima em {city}: {desc}, {temp}°C (sensação {feels}°C), umidade {humidity}%."
+    except (OSError, ValueError, KeyError, urllib.error.URLError):
+        return "Não consegui consultar o clima agora."
+
+
+# --------------------------------------------------------------------------
+# Entradas
+# --------------------------------------------------------------------------
+
+def run(text):
+    _CURRENT["q"] = text
+    try:
+        return handle(text)
+    except Exception as exc:  # nunca deixa o app sem resposta
+        log.exception("handle falhou")
+        return {"ok": False, "answer": f"Erro interno: {exc}", "speak": None, "source": "error", "version": VERSION}
+
+
+def selftest():
+    checks = []
+    checks.append(("norm", norm("Olá  MUNDO!") == "ola mundo"))
+    checks.append(("math", safe_math("12 * 8") == "96"))
+    checks.append(("percent", percent_of("15% de 320") == "15% de 320 = 48"))
+    checks.append(("alias chrome", ALIAS_TO_TARGET.get("chrome") == "chrome"))
+    checks.append(("folders", special_folder("downloads") is not None))
+    checks.append(("settings", isinstance(settings(), dict)))
+    checks.append(("windows", bool(user32) if os.name == "nt" else True))
+    failed = [name for name, ok in checks if not ok]
+    for name, ok in checks:
+        print(("OK  " if ok else "FAIL") + " " + name)
+    return 0 if not failed else 1
+
+
+def main(argv):
+    if "--selftest" in argv:
+        return selftest()
+
+    if "--json" in argv:
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            payload = {}
+        text = str(payload.get("text", "")).strip()
+        result = run(text) if text else {"ok": False, "answer": "", "source": "empty"}
+        sys.stdout.write(json.dumps(result, ensure_ascii=False))
+        return 0
+
+    if "--ask" in argv:
+        idx = argv.index("--ask")
+        text = " ".join(argv[idx + 1:]).strip()
+        if not text and not sys.stdin.isatty():
+            text = sys.stdin.read().strip()
+        result = run(text) if text else {"ok": False, "answer": "Nada para responder."}
+        sys.stdout.write(result["answer"])
+        return 0 if result.get("ok") else 1
+
+    if "--version" in argv:
+        print(VERSION)
+        return 0
+
+    print(json.dumps({"_comment": "uso: --ask texto | --json | --selftest", "version": VERSION}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

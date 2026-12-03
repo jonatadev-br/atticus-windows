@@ -9,14 +9,21 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Atticus</AssemblyName>
     <RootNamespace>Atticus.App</RootNamespace>
+    <ApplicationIcon>ui\AppIcon.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Product>Atticus para Windows</Product>
+    <Description>Assistente local por voz e texto, com atalho global e overlay.</Description>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="System.Speech" Version="8.0.0" />
   </ItemGroup>
 
   <ItemGroup>
     <Content Include="ui\**">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\atticus_brain.py" Link="atticus_brain.py">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

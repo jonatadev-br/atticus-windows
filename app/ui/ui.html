@@ -202,7 +202,7 @@
   @keyframes mini-scroll { from { opacity: 0; transform: translate(0,0); } 30% { opacity: 1; } to { opacity: 0; transform: translate(var(--dx),var(--dy)); } }
   @keyframes mini-caret { 0%, 100% { opacity: 0; } 30%, 65% { opacity: .9; } }
 
-  .a { margin-top: 16px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; cursor: copy; } .a, .q { -webkit-user-select: text; } .a a { -webkit-user-drag: none; }
+  .a { margin-top: 16px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; cursor: copy; white-space: pre-wrap; } .a, .q { -webkit-user-select: text; } .a a { -webkit-user-drag: none; }
   .a:empty { display: none; }
   /* light Markdown and TeX math in answers (built as DOM nodes, never HTML from the model) */
   .a :where(p, ul, ol, .h) { margin: 0; } .a > :not(.w) + :not(.w) { margin-top: 14px; }
@@ -487,7 +487,7 @@
   <i id="check"></i><div class="dn" id="dn" role="status"></div>
   <div id="pointbar" role="group" aria-label="Point at your screen"><span class="chip"><img alt="What you marked" hidden><i></i><span>Marked</span><button class="rm" title="Remove mark" aria-label="Remove mark"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></button></span>
     <span class="hint" aria-live="polite"></span><span class="keys"><button class="go gotit">Got it</button></span></div>
-  <div id="comp" inert><input id="ask" placeholder="Ask Atticus…" autocomplete="off" spellcheck="false" aria-label="Ask Atticus">
+  <div id="comp" inert><input id="ask" placeholder="Pergunte ao Atticus…" autocomplete="off" spellcheck="false" aria-label="Pergunte ao Atticus">
     <div id="models" role="menu" aria-label="Model"></div><button id="model" title="Model" aria-label="Model" hidden></button>
     <button id="point" title="Point at your screen" aria-label="Point at your screen" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 8l11 4.5-4.6 1.9L13.5 19z"/><path d="M5.1 11.9A5.5 5.5 0 0 1 12.9 4.1"/></svg></button>
     <button id="mic" title="Talk instead" aria-label="Talk instead"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button></div>
@@ -710,6 +710,15 @@
     pickTimer = setTimeout(() => pickRow(false), reduced.matches ? 0 : 170);
   };
   $('models').onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); pickRow(false); $('model').focus(); } };
+
+  // Esc fecha o overlay no Windows (o host também escuta, mas o foco vive no WebView)
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing) return;
+    if ($('comp').classList.contains('pick')) return;
+    if ($('thread').querySelector('.pk:not(.gone)')) return;
+    e.preventDefault();
+    post({ close: true });
+  });
   // Point at your screen. The app owns the mark; the page shows its state. coachPending: the one-time intro until Got it or first use
   const POINTER = $('point').innerHTML, bar = $('pointbar');
   bar.querySelector('.chip i').innerHTML = POINTER;
@@ -978,7 +987,7 @@
     (turn()||$('thread')).append(d);
     const over=d.offsetHeight+14-parseFloat(getComputedStyle($('thread')).maxHeight);   // a short box (14: the card's margin): the answer gives up room so its title and actions stay in view
     if(over>0)answer.style.maxHeight=Math.max(60,answer.clientHeight-over)+'px';
-    answer.onscroll();working=false;clockStop();setState('breathing');status('Done');fit();
+    answer.onscroll();working=false;clockStop();setState('breathing');status('Pronto');fit();
   };
   $('agents-pill').onclick=()=>post({agents:true});
   document.addEventListener('toggle', () => follow(420), true);   // an answer's fold opened: the box grows with it
@@ -989,6 +998,7 @@
   $('updated-box').onclick = () => post({ updateBox: true });
   $('updated-ready').onclick = () => post({ updateReady: true });
   window.ui = {
+    toast(s) { status(s); setTimeout(() => { if ($('status').textContent === s) status(''); }, 2600); fit(false); },
     updated(version) { $('updated').hidden = !version; $('updated').querySelector('span').textContent = version ? 'Updated to ' + version : ''; $('updated-box').hidden = version !== '2.1.0'; $('updated-ready').hidden = true; fit(false); },
     readyNote() { $('updated-ready').hidden = false; fit(false); },
     autoMinimize(on) { autoMinimize = !!on; },
@@ -1014,7 +1024,7 @@
     foldSettled(id) { if (id === foldSeq) finishFold(foldedOrFolding()); },   // twice per fold (page timer, native done): the second keeps what the first settled
     foldPreview(on) {   // Settings' More info when minimized row: minimized at once with a sample status (ui.tiny morphs it); off puts the page back
       if (!on && !previewWas) return;
-      if (on) { if (!folded && !previewWas) foldedScroll = $('thread').scrollTop; if (innerWidth >= 100) wideW = innerWidth; previewWas = previewWas || [folded, $('status').innerHTML, $('status').className, $('updated').hidden]; $('updated').hidden = true; status('Thinking…', true); previewWas[4] = $('status').firstChild; }
+      if (on) { if (!folded && !previewWas) foldedScroll = $('thread').scrollTop; if (innerWidth >= 100) wideW = innerWidth; previewWas = previewWas || [folded, $('status').innerHTML, $('status').className, $('updated').hidden]; $('updated').hidden = true; status('Pensando…', true); previewWas[4] = $('status').firstChild; }
       else { $('updated').hidden = previewWas[3]; if ($('status').firstChild === previewWas[4]) [, $('status').innerHTML, $('status').className] = previewWas; }   // an ask that took the box keeps its own status
       const fold = on || previewWas[0]; if (!on) previewWas = null;
       finishFold(fold); if (!fold && innerWidth < 100 && wideW) $('card').style.width = wideW + 'px';   // measure the answer at the width it opens to, as foldBox does

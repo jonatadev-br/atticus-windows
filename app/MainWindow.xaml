@@ -1,18 +1,322 @@
 ﻿<Window x:Class="Atticus.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="Atticus"
         WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
+        AllowsTransparency="False"
+        Background="#0E0E12"
         ShowInTaskbar="False"
         Topmost="True"
-        ResizeMode="CanResizeWithGrip"
+        ResizeMode="NoResize"
         WindowStartupLocation="Manual"
-        Deactivated="OnDeactivated"
-        SizeChanged="OnSizeChanged">
+        Width="520" Height="560"
+        MinWidth="420" MinHeight="120"
+        Visibility="Hidden"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        PreviewKeyDown="OnPreviewKeyDown">
+    <Window.Resources>
+        <ResourceDictionary>
+            <!-- Cores do tema Atticus (dark) -->
+            <Color x:Key="BgColor">#0E0E12</Color>
+            <Color x:Key="CardColor">#1A1A22</Color>
+            <Color x:Key="BorderColor">#2A2A35</Color>
+            <Color x:Key="FgColor">#F2F2F7</Color>
+            <Color x:Key="FgMutedColor">#A1A1A6</Color>
+            <Color x:Key="AccentColor">#368DE8</Color>
+            <Color x:Key="AccentHoverColor">#2E7BD6</Color>
+            <Color x:Key="GreenColor">#30D158</Color>
+            <Color x:Key="RedColor">#FF453A</Color>
+            <Color x:Key="OrangeColor">#FF9F0A</Color>
+
+            <SolidColorBrush x:Key="BgBrush" Color="{StaticResource BgColor}"/>
+            <SolidColorBrush x:Key="CardBrush" Color="{StaticResource CardColor}"/>
+            <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}"/>
+            <SolidColorBrush x:Key="FgBrush" Color="{StaticResource FgColor}"/>
+            <SolidColorBrush x:Key="FgMutedBrush" Color="{StaticResource FgMutedColor}"/>
+            <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
+            <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}"/>
+            <SolidColorBrush x:Key="GreenBrush" Color="{StaticResource GreenColor}"/>
+            <SolidColorBrush x:Key="RedBrush" Color="{StaticResource RedColor}"/>
+            <SolidColorBrush x:Key="OrangeBrush" Color="{StaticResource OrangeColor}"/>
+
+            <!-- Estilo do botão primário -->
+            <Style x:Key="PrimaryButton" TargetType="Button">
+                <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+                <Setter Property="Foreground" Value="White"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="16,10"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                    CornerRadius="10" Padding="{TemplateBinding Padding}"
+                                    SnapsToDevicePixels="True">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="border" Property="Background" Value="{StaticResource AccentHoverBrush}"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="border" Property="Background" Value="#2568B8"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="border" Property="Background" Value="#2A2A35"/>
+                                    <Setter TargetName="border" Property="Opacity" Value="0.5"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Estilo do botão ícone -->
+            <Style x:Key="IconButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{StaticResource FgMutedBrush}"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="10"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                    CornerRadius="100" Padding="{TemplateBinding Padding}"
+                                    SnapsToDevicePixels="True">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="border" Property="Background" Value="#2A2A35"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="border" Property="Background" Value="#3A3A45"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="border" Property="Opacity" Value="0.4"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Estilo da TextBox -->
+            <Style x:Key="InputTextBox" TargetType="TextBox">
+                <Setter Property="Background" Value="#15151C"/>
+                <Setter Property="Foreground" Value="{StaticResource FgBrush}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Padding" Value="14,10"/>
+                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="FontFamily" Value="Segoe UI, system-ui, sans-serif"/>
+                <Setter Property="CaretBrush" Value="{StaticResource AccentBrush}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                    BorderBrush="{TemplateBinding BorderBrush}" 
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="10" Padding="{TemplateBinding Padding}"
+                                    SnapsToDevicePixels="True">
+                                <ScrollViewer x:Name="PART_ContentHost" Focusable="False" 
+                                              HorizontalScrollBarVisibility="Hidden" 
+                                              VerticalScrollBarVisibility="Hidden"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsFocused" Value="True">
+                                    <Setter TargetName="border" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                    <Setter TargetName="border" Property="BorderThickness" Value="1.5"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Estilo do ScrollViewer -->
+            <Style x:Key="ChatScrollViewer" TargetType="ScrollViewer">
+                <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+                <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+                <Setter Property="Padding" Value="0,4,4,0"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ScrollViewer">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ScrollContentPresenter Grid.Column="0" Margin="{TemplateBinding Padding}"/>
+                                <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" 
+                                           Orientation="Vertical" 
+                                           Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                                           Width="6" Margin="0,4,4,4"
+                                           Background="Transparent">
+                                    <ScrollBar.Template>
+                                        <ControlTemplate TargetType="ScrollBar">
+                                            <Track IsDirectionReversed="True" Focusable="False">
+                                                <Track.Thumb>
+                                                    <Thumb Background="#3A3A45" 
+                                                           BorderThickness="0"
+                                                           Cursor="Hand">
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Border Background="{TemplateBinding Background}" 
+                                                                        CornerRadius="3" 
+                                                                        Margin="1,0,1,0"/>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                </Track.Thumb>
+                                                <Track.IncreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.LineDownCommand" 
+                                                                Template="{x:Null}" Focusable="False" Opacity="0"/>
+                                                </Track.IncreaseRepeatButton>
+                                                <Track.DecreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.LineUpCommand" 
+                                                                Template="{x:Null}" Focusable="False" Opacity="0"/>
+                                                </Track.DecreaseRepeatButton>
+                                            </Track>
+                                        </ControlTemplate>
+                                    </ScrollBar.Template>
+                                </ScrollBar>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
     <Grid>
-        <wv2:WebView2 x:Name="Browser" />
-    </Grid>
+        <!-- Card principal -->
+        <Border x:Name="MainCard" RenderTransformOrigin="0.5,0.5" 
+                HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16"
+                Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="1" CornerRadius="14" Padding="16">
+                <Border.RenderTransform>
+                    <TransformGroup>
+                        <TranslateTransform x:Name="CardTranslate" Y="0"/>
+                    </TransformGroup>
+                </Border.RenderTransform>
+
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Header: Orb + Status + Close -->
+                    <Grid x:Name="HeaderGrid" Grid.Row="0" Height="48">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Orb animado -->
+                        <Border x:Name="OrbBorder" Grid.Column="0" Width="36" Height="36" 
+                                Margin="10,0,0,0" VerticalAlignment="Center"
+                                CornerRadius="18" Background="{StaticResource AccentBrush}"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="OrbScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
+                            <Canvas Width="36" Height="36">
+                                <Ellipse x:Name="OrbInner" Width="20" Height="20" Canvas.Left="8" Canvas.Top="8" 
+                                         Fill="White" Opacity="0.2"/>
+                            </Canvas>
+                        </Border>
+
+                        <!-- Status text -->
+                        <TextBlock x:Name="StatusText" Grid.Column="1" VerticalAlignment="Center" 
+                                   Margin="10,0,0,0" FontSize="13" FontWeight="Medium"
+                                   Foreground="{StaticResource FgMutedBrush}"
+                                   Text="Pergunte ao Atticus…"
+                                   TextTrimming="CharacterEllipsis"/>
+
+                        <!-- Botão fechar -->
+                        <Button x:Name="CloseButton" Grid.Column="2" Style="{StaticResource IconButton}"
+                                Margin="0,0,6,0" ToolTip="Fechar (Esc)"
+                                Click="CloseButton_Click">
+                            <Canvas Width="20" Height="20">
+                                <Line X1="5" Y1="5" X2="15" Y2="15" 
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" 
+                                      StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Line X1="15" Y1="5" X2="5" Y2="15" 
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" 
+                                      StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Button>
+                    </Grid>
+
+                    <!-- Área do chat -->
+                    <ScrollViewer x:Name="ChatScroll" Grid.Row="1" Style="{StaticResource ChatScrollViewer}" 
+                                  MaxHeight="380" MinHeight="0">
+                        <StackPanel x:Name="ChatPanel" Orientation="Vertical">
+                            <TextBlock x:Name="EmptyPlaceholder" Text="Inicie uma conversa digitando abaixo ou pressione o atalho global."
+                                       Foreground="{StaticResource FgMutedBrush}" FontSize="12.5" 
+                                       TextWrapping="Wrap" Opacity="0.7"
+                                       Margin="4,8,4,8" TextAlignment="Center"/>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Área de entrada -->
+                    <Grid x:Name="InputGrid" Grid.Row="2" Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Grid Grid.Column="0">
+                            <TextBox x:Name="InputBox" Style="{StaticResource InputTextBox}"
+                                     KeyDown="InputBox_KeyDown"
+                                     TextChanged="InputBox_TextChanged"/>
+                            <TextBlock x:Name="InputPlaceholder" Text="Digite sua pergunta…"
+                                       Foreground="{StaticResource FgMutedBrush}" FontSize="14"
+                                       FontFamily="Segoe UI, system-ui, sans-serif"
+                                       VerticalAlignment="Center" Margin="14,0,0,0"
+                                       IsHitTestVisible="False" Opacity="0.7">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=InputBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsFocused, ElementName=InputBox}" Value="True">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+
+                        <Button x:Name="MicButton" Grid.Column="1" Style="{StaticResource IconButton}"
+                                Margin="8,0,0,0" Width="44" Height="44"
+                                ToolTip="Microfone não disponível neste sistema"
+                                IsEnabled="False">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M12 2C7.59 2 4 5.59 4 10v4c0 1.1.9 2 2 2h4v7c0 .55.45 1 1 1s1-.45 1-1v-7h4c1.1 0 2-.9 2-2V10c0-4.41-3.59-8-8-8z" 
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" 
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="0"/>
+                            </Canvas>
+                        </Button>
+
+                        <Button x:Name="SendButton" Grid.Column="2" Style="{StaticResource PrimaryButton}"
+                                Margin="8,0,0,0" Padding="20,10" MinWidth="84"
+                                Content="Enviar" IsDefault="True" IsEnabled="False"
+                                Click="SendButton_Click"/>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
 </Window>
