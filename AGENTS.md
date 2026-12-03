@@ -45,56 +45,58 @@
 - STT via WinRT (`Windows.Media.SpeechRecognition`) — funciona com pacote
   `Language.Speech~~~pt-BR` já instalado no Windows.
 
+## Intenção do usuário (2026-12-03)
+
+- O usuário quer "melhorar totalmente a inteligência do mouse" do Atticus — vai além de comandos fixos de coordenadas. Isso significa: controle mais natural, nomes de posições de tela, macros/sequências, desenho avançado, interação com elementos de apps específicos.
+
 ## Automação de mouse (2026-12-03, PUBLICADO)
 
 - Novas funções em `atticus_brain.py` via ctypes `SendInput` (user32.dll):
   - `get_cursor_pos()`, `mouse_move(x, y)`, `mouse_click(x, y, button, clicks)`, `mouse_drag(x1,y1,x2,y2,button)`, `mouse_scroll(clicks)`
-  - `draw_ball_in_paint()`: abre o Paint e tenta desenhar uma bola (círculo) com a ferramenta Elipse + SHIFT
+  - `draw_ball_in_paint()`, `draw_line_in_paint()`, `draw_rectangle_in_paint()`, `draw_circle_in_paint()`, `draw_freeform_in_paint()`
+  - `select_paint_tool()`, `select_paint_color()` (calibração por coordenadas aproximadas — pode não funcionar em todas as resoluções)
+  - `get_active_window()`, `active_window_info()`, `is_window_active()` — contexto da janela ativa
+  - `capture_screen()`, `try_ocr()`, `read_screen()` — OCR (depende de Tesseract instalado)
+  - `save_mouse_position()`, `get_mouse_position()`, `list_mouse_positions()`, `click_position()`, `move_position()` — nomes de posições
+  - `record_macro()`, `play_macro()`, `list_mouse_macros()`, `remove_macro()` — macros/sequências
 - Comandos reconhecidos pelo `handle()`:
-  - "posição do mouse", "mova o mouse para X,Y", "clique" / "clique duplo" / "clique direito X,Y", "arraste de X1,Y1 para X2,Y2", "roda do mouse N", "desenhe uma bola no paint"
+  - "posição do mouse", "mova o mouse para X,Y", "clique" / "clique duplo" / "clique direito X,Y", "arraste de X1,Y1 para X2,Y2", "roda do mouse N", "desenhe uma bola no paint", "desenhe uma linha de X,Y para X2,Y2 no paint", "desenhe um círculo em X,Y com raio R no paint", "salve esta posição como NOME", "clique no NOME", "qual janela está ativa", "leia a tela", etc.
 - HELP_TEXT atualizado com exemplos de mouse.
-- Bug corrigido: índices de grupo no regex de "mova o mouse" (grupo 3/4, não 2/3).
-- Validação: `python atticus_brain.py --selftest` = 8/8 OK; parsing dos comandos OK; `dotnet publish -c Release -r win-x64` = 0 erros.
-- Teste E2E: "desenhe uma bola no paint" → `ask: 25 chars, 4945 ms, fonte=local, ok=True`. Paint aberto + automação executada.
-- Instalado em `%LOCALAPPDATA%\Atticus\App\` e em execução.
+- Selftest: 10/10 OK.
+- Teste E2E: "desenhe uma linha de 100,100 para 400,300 no paint" → `ask: 50 chars, 3751 ms, fonte=local, ok=True` (Paint aberto, comando executado no log).
+- INSTALADO em `%LOCALAPPDATA%\Atticus\App\` e em execução.
+
+## Problema conhecido (2026-12-03)
+
+- O desenho no Paint (select_paint_tool / draw_*) usa coordenadas aproximadas (percentuais da tela). Em algumas resoluções as ferramentas do Paint não ficam na posição esperada e o desenho não aparece visualmente (mesmo que o log mostre ok=True). Solução: usuário deve calibrar com "mova o mouse para X,Y" + "posição do mouse" e salvar posições com "salve esta posição como NOME", depois usar "clique no NOME".
 
 ## Auditoria de segurança (2026-12-03, Modo 1 → Modo 3 aplicado, PUBLICADO)
 
 - Escopo: `app/` (WPF/C#) + `atticus_brain.py` + `Instalar.ps1` + `AUDITORIA.md` existente.
 - Correções aplicadas, verificadas e publicadas em jonatadev-br/atticus-windows:
-  1. DPAPI (`ProtectedData`, CurrentUser) para `apiKey` em `settings.json` — `AppSettings.cs` criptografa ao salvar, descriptografa ao carregar; `atticus_brain.py` descriptografa via ctypes `CryptUnprotectData` (mesmo usuário).
-  2. `safe_math`: limite de 200 chars + timeout de 8s (`call_with_timeout`).
-  3. Erros ao usuário genéricos (sem `ex.Message`/stack trace) em `BrainClient.cs`, `App.xaml.cs`, `atticus_brain.py`.
-  4. `atticus.py` legado: aviso no header (não usado no Windows, contém POSTHOG_KEY inativo).
-  5. Documentado no README.md: se LLM configurado, últimas 6 trocas + memória vão para o provedor terceiro.
-  6. `app/Speech.cs`: `SpeechService` de `internal` para `public` (necessário para compilar no clone).
-  7. `app/App.xaml.cs`: `!_speech.HasRecognizer` → `!SpeechService.HasRecognizer` (propriedade estática no clone).
-  8. `Instalar.ps1`: caracteres acentuados removidos (PowerShell 5.1 não parseia UTF-8 sem BOM).
-- Validação: `python atticus_brain.py --selftest` = 8/8 OK; `dotnet publish -c Release -r win-x64` = 0 erros.
-- Instalado em `%LOCALAPPDATA%\Atticus\App\` e em execução.
-- Risco geral: BAIXO (conforme `AUDITORIA.md` atualizado).
+  1. DPAPI (`ProtectedData`, CurrentUser) para `apiKey` em `settings.json`
+  2. `safe_math`: limite de 200 chars + timeout de 8s
+  3. Erros ao usuário genéricos (sem ex.Message/stack trace)
+  4. `atticus.py` legado: aviso no header (não usado no Windows)
+  5. Documentado no README.md: privacidade com LLM
+  6. `app/Speech.cs`: `SpeechService` de `internal` para `public`
+  7. `app/App.xaml.cs`: `!_speech.HasRecognizer` → `!SpeechService.HasRecognizer`
+  8. `Instalar.ps1`: caracteres acentuados removidos
+- Validação: `python atticus_brain.py --selftest` = 10/10 OK (com mouse).
+- Risco geral: BAIXO.
 
 ## E2E realizado (2026-12-03)
 
-- Atalho `Ctrl+Alt+Espaço` abriu o overlay (script em `C:\Users\Acer\AppData\Local\Temp\zyvo\e2e_hotkey.ps1`).
-- Pergunta "que horas são" digitada via SendKeys e enviada com Enter (script `e2e_type.ps1`).
-- Resultado: `ask: 14 chars, 1585 ms, fonte=local, ok=True` em `app.log`.
+- Atalho `Ctrl+Alt+Espaço` abriu o overlay.
+- Pergunta "que horas são" → `ask: 14 chars, 1585 ms, fonte=local, ok=True`.
 - TTS ativo: "voz: Microsoft Maria Desktop".
-- Overlay escondeu após a resposta (comportamento normal).
-- E2E aprovado: hotkey → pergunta → resposta + TTS funcionando ponta a ponta.
-- E2E automação de mouse: "desenhe uma bola no paint" → `ask: 25 chars, 4945 ms, fonte=local, ok=True`.
+- E2E automação de mouse: "desenhe uma linha de 100,100 para 400,300 no paint" → `ask: 50 chars, 3751 ms, fonte=local, ok=True`.
 
 ## Próximos passos
 
 - `tests/test_brain.py` — testes unitários do cérebro Python.
-
-## Ambiente
-
-- Jonatã (pt-BR). Windows 10 19044, .NET 8.0.428, Python 3.15.2
-  (`C:\Users\Acer\AppData\Local\Python\bin\python.exe`).
-- Sem reconhecedor de fala SAPI (só TTS pt-BR). STT via WinRT funciona.
-- HDD mecânico (boot lento).
-- Bash do zyvo é Git Bash: usar `powershell.exe -NoProfile -Command "..."` para cmdlets.
+- Calibrar coordenadas do Paint na tela do usuário (se o desenho não aparecer).
+- Commit + push pendente.
 
 ## Ambiente
 

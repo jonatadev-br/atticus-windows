@@ -587,6 +587,407 @@ class _KEYBDINPUT(ctypes.Structure):
 
 
 # --------------------------------------------------------------------------
+# Inteligência do mouse — nomes de posições, macros, desenho avançado,
+# contexto de janela ativa e reconhecimento de tela (OCR)
+# --------------------------------------------------------------------------
+
+MOUSE_POSITIONS_FILE = os.path.join(APPDATA_DIR, "mouse_positions.json")
+MOUSE_MACROS_FILE = os.path.join(APPDATA_DIR, "mouse_macros.json")
+
+
+# -------------------- 1. Nomes de posições de tela ------------------------
+
+def load_mouse_positions():
+    return load_json(MOUSE_POSITIONS_FILE, {})
+
+
+def save_mouse_positions(data):
+    save_json(MOUSE_POSITIONS_FILE, data)
+
+
+def save_mouse_position(name, x, y):
+    """Guarda uma posição da tela com um nome amigável."""
+    data = load_mouse_positions()
+    data[str(name).strip()] = {"x": int(x), "y": int(y)}
+    save_mouse_positions(data)
+    return f"Posição “{name}” salva em ({x}, {y})."
+
+
+def get_mouse_position(name):
+    data = load_mouse_positions()
+    pos = data.get(str(name).strip())
+    if not pos:
+        return None
+    return pos["x"], pos["y"]
+
+
+def list_mouse_positions():
+    data = load_mouse_positions()
+    if not data:
+        return "Você ainda não salvou nenhuma posição de tela."
+    lines = [f"• {k}: ({v['x']}, {v['y']})" for k, v in data.items()]
+    return "Posições salvas:\n" + "\n".join(lines)
+
+
+def remove_mouse_position(name):
+    data = load_mouse_positions()
+    key = str(name).strip()
+    if key not in data:
+        return f"Não achei a posição “{name}”."
+    del data[key]
+    save_mouse_positions(data)
+    return f"Posição “{name}” removida."
+
+
+def click_position(name, button="left", clicks=1):
+    """Clica em uma posição salva pelo nome."""
+    if not mouse_click:
+        return "Automação de mouse não disponível neste sistema."
+    pos = get_mouse_position(name)
+    if not pos:
+        return f"Não achei a posição “{name}”. Salve com “salve esta posição como {name}”."
+    return mouse_click(pos[0], pos[1], button, clicks)
+
+
+def move_position(name):
+    """Move o mouse para uma posição salva pelo nome."""
+    if not mouse_move:
+        return "Automação de mouse não disponível neste sistema."
+    pos = get_mouse_position(name)
+    if not pos:
+        return f"Não achei a posição “{name}”."
+    return mouse_move(pos[0], pos[1])
+
+
+# -------------------- 2. Macros / sequências ------------------------------
+
+def load_mouse_macros():
+    return load_json(MOUSE_MACROS_FILE, {})
+
+
+def save_mouse_macros(data):
+    save_json(MOUSE_MACROS_FILE, data)
+
+
+def record_macro(name, actions):
+    """Grava uma sequência de ações do mouse.
+    actions: lista de dicts com campos tipo ("move","click","drag","scroll","wait"),
+             x, y, x2, y2, button, clicks, delay_segundos.
+    """
+    data = load_mouse_macros()
+    data[str(name).strip()] = {"actions": actions, "created": dt.datetime.now().isoformat()}
+    save_mouse_macros(data)
+    return f"Macro “{name}” gravada com {len(actions)} ação(ões)."
+
+
+def list_mouse_macros():
+    data = load_mouse_macros()
+    if not data:
+        return "Você ainda não gravou nenhuma macro de mouse."
+    lines = [f"• {k}: {len(v['actions'])} ação(ões) (gravado em {v.get('created','?')[:10]})"
+             for k, v in data.items()]
+    return "Macros salvas:\n" + "\n".join(lines)
+
+
+def play_macro(name):
+    """Reproduz uma macro gravada."""
+    if not mouse_move or not mouse_click:
+        return "Automação de mouse não disponível neste sistema."
+    data = load_mouse_macros()
+    macro = data.get(str(name).strip())
+    if not macro:
+        return f"Não achei a macro “{name}”."
+    results = []
+    for action in macro["actions"]:
+        tipo = action.get("tipo", "").lower()
+        delay = float(action.get("delay_segundos", 0.5))
+        if tipo == "move":
+            results.append(mouse_move(int(action["x"]), int(action["y"])))
+        elif tipo == "click":
+            results.append(mouse_click(int(action.get("x", 0)), int(action.get("y", 0)),
+                                       action.get("button", "left"), int(action.get("clicks", 1))))
+        elif tipo == "drag":
+            results.append(mouse_drag(int(action["x1"]), int(action["y1"]),
+                                      int(action["x2"]), int(action["y2"]),
+                                      action.get("button", "left")))
+        elif tipo == "scroll":
+            results.append(mouse_scroll(int(action.get("clicks", 3))))
+        elif tipo == "wait":
+            time.sleep(delay)
+            results.append(f"Esperou {delay}s.")
+        else:
+            results.append(f"Ação ignorada: {tipo}")
+        if delay > 0 and tipo != "wait":
+            time.sleep(delay)
+    return f"Macro “{name}” reproduzida:\n" + "\n".join(results)
+
+
+def remove_macro(name):
+    data = load_mouse_macros()
+    key = str(name).strip()
+    if key not in data:
+        return f"Não achei a macro “{name}”."
+    del data[key]
+    save_mouse_macros(data)
+    return f"Macro “{name}” removida."
+
+
+# -------------------- 3. Desenho avançado no Paint ------------------------
+
+# Posições aproximadas da fita de ferramentas do Paint (Windows 10/11).
+# Calibre com 'mova o mouse para X,Y' e 'posição do mouse' se necessário.
+PAINT_TOOLS = {
+    "lápis": (0.075, 0.16),
+    "pincel": (0.105, 0.16),
+    "borracha": (0.135, 0.16),
+    "balde": (0.165, 0.16),
+    "caneta": (0.195, 0.16),
+    "marcador": (0.225, 0.16),
+    "elipse": (0.075, 0.20),
+    "retângulo": (0.105, 0.20),
+    "linha": (0.135, 0.20),
+    "polígono": (0.165, 0.20),
+    "preenchimento": (0.165, 0.16),
+}
+PAINT_COLORS = {
+    "vermelho": (0.045, 0.255),
+    "azul": (0.075, 0.255),
+    "verde": (0.105, 0.255),
+    "amarelo": (0.135, 0.255),
+    "preto": (0.015, 0.255),
+    "branco": (0.015, 0.275),
+}
+
+# Versões com chaves normalizadas (sem acento) para lookup robusto
+PAINT_TOOLS_NORM = {norm(k): v for k, v in PAINT_TOOLS.items()}
+PAINT_COLORS_NORM = {norm(k): v for k, v in PAINT_COLORS.items()}
+
+
+def _paint_tool_pos(name):
+    sx = user32.GetSystemMetrics(0) if user32 else 1366
+    sy = user32.GetSystemMetrics(1) if user32 else 768
+    key = norm(name).lower()
+    rel = PAINT_TOOLS_NORM.get(key)
+    if not rel:
+        return None
+    return int(sx * rel[0]), int(sy * rel[1])
+
+
+def _paint_color_pos(name):
+    sx = user32.GetSystemMetrics(0) if user32 else 1366
+    sy = user32.GetSystemMetrics(1) if user32 else 768
+    key = norm(name).lower()
+    rel = PAINT_COLORS_NORM.get(key)
+    if not rel:
+        return None
+    return int(sx * rel[0]), int(sy * rel[1])
+
+
+def select_paint_tool(tool_name):
+    """Seleciona uma ferramenta do Paint pelo nome."""
+    if not mouse_click:
+        return "Automação de mouse não disponível neste sistema."
+    pos = _paint_tool_pos(tool_name)
+    if not pos:
+        disponiveis = ", ".join(PAINT_TOOLS.keys())
+        return f"Ferramenta “{tool_name}” não reconhecida. Disponíveis: {disponiveis}"
+    open_target("mspaint")
+    time.sleep(2.0)
+    return mouse_click(pos[0], pos[1], "left", 1)
+
+
+def select_paint_color(color_name):
+    """Seleciona uma cor do Paint pelo nome."""
+    if not mouse_click:
+        return "Automação de mouse não disponível neste sistema."
+    pos = _paint_color_pos(color_name)
+    if not pos:
+        disponiveis = ", ".join(PAINT_COLORS.keys())
+        return f"Cor “{color_name}” não reconhecida. Disponíveis: {disponiveis}"
+    open_target("mspaint")
+    time.sleep(2.0)
+    return mouse_click(pos[0], pos[1], "left", 1)
+
+
+def draw_line_in_paint(x1, y1, x2, y2):
+    """Desenha uma linha no Paint de (x1,y1) para (x2,y2)."""
+    if not mouse_drag:
+        return "Automação de mouse não disponível neste sistema."
+    open_target("mspaint")
+    time.sleep(2.0)
+    # Assume que a ferramenta Linha já está selecionada
+    return mouse_drag(x1, y1, x2, y2, "left")
+
+
+def draw_rectangle_in_paint(x1, y1, x2, y2):
+    """Desenha um retângulo no Paint."""
+    if not mouse_drag:
+        return "Automação de mouse não disponível neste sistema."
+    open_target("mspaint")
+    time.sleep(2.0)
+    return mouse_drag(x1, y1, x2, y2, "left")
+
+
+def draw_circle_in_paint(cx, cy, radius):
+    """Desenha um círculo no Paint centrado em (cx, cy) com o raio dado."""
+    if not mouse_drag:
+        return "Automação de mouse não disponível neste sistema."
+    open_target("mspaint")
+    time.sleep(2.0)
+    # Segura SHIFT para fazer círculo perfeito
+    inp_shift_down = _INPUT()
+    inp_shift_down.type = 1
+    inp_shift_down._union.ki = _KEYBDINPUT(0xA0, 0, 0, 0, None)
+    _send_input(inp_shift_down)
+    time.sleep(0.1)
+    res = mouse_drag(cx - radius, cy - radius, cx + radius, cy + radius, "left")
+    inp_shift_up = _INPUT()
+    inp_shift_up.type = 1
+    inp_shift_up._union.ki = _KEYBDINPUT(0xA0, 0, 0x0002, 0, None)
+    _send_input(inp_shift_up)
+    return res + " (círculo com SHIFT segurado)."
+
+
+def draw_freeform_in_paint(points):
+    """Desenho livre-forma: lista de pontos [(x1,y1), (x2,y2), ...]."""
+    if not mouse_drag:
+        return "Automação de mouse não disponível neste sistema."
+    open_target("mspaint")
+    time.sleep(2.0)
+    if not points:
+        return "Nenhum ponto fornecido para desenho livre."
+    x0, y0 = points[0]
+    mouse_move(x0, y0)
+    time.sleep(0.1)
+    # Segura botão esquerdo e passa por todos os pontos
+    down_flag = MOUSEEVENTF_LEFTDOWN
+    up_flag = MOUSEEVENTF_LEFTUP
+    inp_down = _INPUT()
+    inp_down.type = 0
+    inp_down._union.mi.dwFlags = down_flag
+    inp_down._union.mi.dwExtraInfo = None
+    _send_input(inp_down)
+    time.sleep(0.1)
+    for (x, y) in points[1:]:
+        ax, ay = _abs_coord(x, y)
+        inp_move = _INPUT()
+        inp_move.type = 0
+        inp_move._union.mi.dx = ax
+        inp_move._union.mi.dy = ay
+        inp_move._union.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+        inp_move._union.mi.dwExtraInfo = None
+        _send_input(inp_move)
+        time.sleep(0.05)
+    inp_up = _INPUT()
+    inp_up.type = 0
+    inp_up._union.mi.dwFlags = up_flag
+    inp_up._union.mi.dwExtraInfo = None
+    _send_input(inp_up)
+    return f"Desenho livre concluído com {len(points)} ponto(s)."
+
+
+# -------------------- 4. Contexto da janela ativa -------------------------
+
+def get_active_window():
+    """Retorna o título da janela atualmente em foco."""
+    if not user32:
+        return None
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    length = user32.GetWindowTextLengthW(hwnd)
+    if length == 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
+def is_window_active(title_substring):
+    """Verifica se a janela ativa contém o trecho de título informado."""
+    active = get_active_window()
+    if not active:
+        return False
+    return title_substring.lower() in active.lower()
+
+
+def active_window_info():
+    """Retorna informação legível sobre a janela ativa."""
+    active = get_active_window()
+    if not active:
+        return "Não consegui detectar a janela ativa."
+    return f"Janela ativa: “{active}”"
+
+
+# -------------------- 5. OCR / reconhecimento de tela ---------------------
+
+def capture_screen():
+    """Captura a tela e salva em Pictures\\Atticus. Retorna o caminho."""
+    folder = os.path.join(os.path.expanduser("~"), "Pictures", "Atticus")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, dt.datetime.now().strftime("tela-%Y%m%d-%H%M%S.png"))
+    try:
+        from PIL import ImageGrab
+        ImageGrab.grab(all_screens=True).save(path, "PNG")
+        return path
+    except Exception:
+        pass
+    # Fallback PowerShell
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
+        "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+        "$g=[System.Drawing.Graphics]::FromImage($bmp);"
+        "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size);"
+        f"$bmp.Save('{path}',[System.Drawing.Imaging.ImageFormat]::Png)"
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                       capture_output=True, timeout=25, creationflags=0x08000000)
+    except Exception:
+        pass
+    if os.path.exists(path):
+        return path
+    return None
+
+
+def try_ocr(image_path):
+    """Tenta extrair texto de uma imagem via OCR (tesseract se disponível)."""
+    try:
+        import pytesseract
+        from PIL import Image
+        text = pytesseract.image_to_string(Image.open(image_path), lang="por")
+        if text.strip():
+            return text.strip()
+    except Exception:
+        pass
+    # Tenta chamar o tesseract diretamente pelo PATH
+    try:
+        out = subprocess.run(["tesseract", image_path, "stdout", "-l", "por"],
+                             capture_output=True, text=True, timeout=30,
+                             creationflags=0x08000000)
+        if out.stdout.strip():
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
+def read_screen():
+    """Captura a tela e tenta ler o texto visível (OCR)."""
+    path = capture_screen()
+    if not path:
+        return "Não consegui capturar a tela."
+    texto = try_ocr(path)
+    if texto:
+        return f"Texto na tela:\n{texto[:1500]}"
+    return (
+        "Não consegui ler o texto da tela automaticamente (OCR não disponível). "
+        "Instale o Tesseract OCR e o pytesseract para ativar esse recurso."
+    )
+
+
+# --------------------------------------------------------------------------
 # Aplicativos
 # --------------------------------------------------------------------------
 
@@ -974,12 +1375,13 @@ def percent_of(text):
 
 HELP_TEXT = ("Posso abrir apps e sites, pesquisar na web, tirar print, bloquear o PC, "
              "controlar volume e música, minimizar/maximizar/fechar janelas, anotar coisas, "
-             "fazer contas e responder perguntas. Automação de mouse: mova o mouse, clique, "
-             "arraste e desenhe uma bola no Paint. Exemplos:\n"
-             "• “abre o chrome” · “pesquisa clima em São Paulo”\n"
-             "• “tira um print” · “bloqueia o pc” · “volume 30”\n"
-             "• “mova o mouse para 500, 400” · “clique” · “arraste de 100,100 para 300,300”\n"
-             "• “desenhe uma bola no paint” · “posição do mouse” · “roda do mouse 5”")
+             "fazer contas e responder perguntas. Automação de mouse avançada:\n"
+             "• “mova o mouse para 500, 400” · “clique” · “clique duplo” · “arraste de 100,100 para 300,300”\n"
+             "• “salve esta posição como botao fechar” · “clique no botao fechar” · “posição do mouse”\n"
+             "• “desenhe uma bola no paint” · “desenhe uma linha de 100,100 para 400,300 no paint”\n"
+             "• “desenhe um círculo em 400,300 com raio 60 no paint” · “qual janela está ativa”\n"
+             "• “leia a tela” · “roda do mouse 5”. Exemplos gerais:\n"
+             "• “abre o chrome” · “pesquisa clima em São Paulo” · “volume 30”")
 
 MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
           "agosto", "setembro", "outubro", "novembro", "dezembro"]
@@ -1129,11 +1531,118 @@ def handle(text, raw_original=None):
             return reply(mouse_scroll(clicks))
         return reply("Automação de mouse não disponível neste sistema.")
 
-    if re.search(r"\b(desenhe|desenhar|desenhe uma|faz uma|faz uma bola)\b.*\b(bola|circulo|círculo)\b.*\b(paint|desenho)\b", n) or \
+    if re.search(r"\b(desenhe|desenhar|desenhe uma|faz uma|faz uma bola)\b.*\b(bola)\b.*\b(paint)\b", n) or \
        re.search(r"\b(desenhe uma bola no paint)\b", n):
         if draw_ball_in_paint:
             return reply(draw_ball_in_paint())
         return reply("Automação de mouse não disponível neste sistema.")
+
+    # --- nomes de posições de tela ----------------------------------------
+    match = re.match(r"(?:salve|salvar|guarde|guardar)\b.*(?:esta posicao|essa posicao|a posicao)\b.*(?:como|com o nome)\s+(.{2,40})$", n)
+    if match:
+        pos = get_cursor_pos()
+        if not pos:
+            return reply("Não consegui ler a posição atual do mouse.")
+        return reply(save_mouse_position(match.group(1).strip(), pos[0], pos[1]))
+
+    match = re.match(r"(?:qual e|mostre|qual a)\s+(?:posicao|posicoes)\s+(?:de|do|da)?\s*(.+)$", n)
+    if match:
+        pos = get_mouse_position(match.group(1).strip())
+        if not pos:
+            return reply(f"Não achei a posicao “{match.group(1).strip()}”. Use “salve esta posicao como X”.")
+        return reply(f"A posicao “{match.group(1).strip()}” está em ({pos[0]}, {pos[1]}).")
+
+    match = re.match(r"(?:posicao|posicoes)\s+(?:de|do|da)?\s*(.+)$", n)
+    if match:
+        pos = get_mouse_position(match.group(1).strip())
+        if not pos:
+            return reply(f"Não achei a posicao “{match.group(1).strip()}”. Use “salve esta posicao como X”.")
+        return reply(f"A posicao “{match.group(1).strip()}” está em ({pos[0]}, {pos[1]}).")
+
+    if re.search(r"\b(liste|listar|quais são|quais sao)\b.*\b(posicoes|posicoes)\b", n):
+        return reply(list_mouse_positions())
+
+    match = re.match(r"(?:remova|remover|apague|apagar)\b.*\b(posicao|posicoes)\b\s*(.+)$", n)
+    if match:
+        return reply(remove_mouse_position(match.group(2).strip()))
+
+    match = re.match(r"(?:clique|clicar)\b.*\b(?:no|na|em)\s+(.+)$", n)
+    if match:
+        nome = match.group(1).strip()
+        nome = re.sub(r"^(o|a|os|as)\s+", "", nome)
+        return reply(click_position(nome))
+
+    match = re.match(r"(?:mova|mover)\b.*\b(?:para|a)\s+(?:o|a)\s*(.+)$", n)
+    if match:
+        nome = match.group(1).strip()
+        nome = re.sub(r"^(o|a|os|as)\s+", "", nome)
+        return reply(move_position(nome))
+
+    # --- macros / sequências ----------------------------------------------
+    match = re.match(r"(?:grave|gravar)\b.*\b(macro|sequencia)\b.*(?:como|com o nome)\s+(.{2,40})$", n)
+    if match:
+        nome = match.group(2).strip()
+        data = load_mouse_macros()
+        data[nome] = {"actions": [], "created": dt.datetime.now().isoformat()}
+        save_mouse_macros(data)
+        return reply(f"Macro “{nome}” criada (vazia). Adicione ações com comandos diretos do mouse.")
+
+    match = re.match(r"(?:reproduza|reproduzir|execute|executar)\b.*\b(macro|sequencia)\s+(.+)$", n)
+    if match:
+        return reply(play_macro(match.group(2).strip()))
+
+    if re.search(r"\b(liste|listar)\b.*\b(macros|sequencias)\b", n):
+        return reply(list_mouse_macros())
+
+    match = re.match(r"(?:remova|remover|apague|apagar)\b.*\b(macro|sequencia)\s+(.+)$", n)
+    if match:
+        return reply(remove_macro(match.group(2).strip()))
+
+    # --- desenho avançado no Paint ----------------------------------------
+    if re.search(r"\b(desenhe|desenhar|desenhe uma|faça|faca uma)\b.*\b(linha)\b.*\b(paint)\b", n):
+        m = re.search(r"(\d{1,4})\s*[,;]\s*(\d{1,4})\s*(?:para|a)\s*(\d{1,4})\s*[,;]\s*(\d{1,4})", n)
+        if m:
+            return reply(draw_line_in_paint(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))))
+        return reply("Informe as coordenadas: “desenhe uma linha de 100,100 para 400,300 no paint”.")
+
+    if re.search(r"\b(desenhe|desenhar|desenhe uma|faça|faca uma)\b.*\b(retangulo)\b.*\b(paint)\b", n):
+        m = re.search(r"(\d{1,4})\s*[,;]\s*(\d{1,4})\s*(?:para|a)\s*(\d{1,4})\s*[,;]\s*(\d{1,4})", n)
+        if m:
+            return reply(draw_rectangle_in_paint(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))))
+        return reply("Informe as coordenadas: “desenhe um retangulo de 100,100 para 400,300 no paint”.")
+
+    if re.search(r"\b(desenhe|desenhar|desenhe uma|faça|faca uma)\b.*\b(circulo|bola)\b.*\b(paint)\b", n):
+        m = re.search(r"(?:centro|em)\s*(\d{1,4})\s*[,;]\s*(\d{1,4})", n)
+        m2 = re.search(r"(?:raio|de\s+)?(\d{1,4})\s*(?:px|pixels)?", n)
+        if m and m2:
+            return reply(draw_circle_in_paint(int(m.group(1)), int(m.group(2)), int(m2.group(1))))
+        if m:
+            return reply(draw_circle_in_paint(int(m.group(1)), int(m.group(2)), 50))
+        return reply("Informe centro e raio: “desenhe um circulo em 400,300 com raio 60 no paint”.")
+
+    match = re.match(r"(?:selecionar|selecionar a|escolha|escolher)\b.*\b(pincel|lapis|borracha|balde|elipse|retangulo|linha|caneta|marcador|poligono)\b\s*(.+)?$", n)
+    if match:
+        tool = match.group(1).strip()
+        if match.group(2):
+            tool = match.group(2).strip()
+        return reply(select_paint_tool(tool))
+
+    match = re.match(r"(?:cor|escolha a cor|mude a cor|troque a cor)\b\s*(.+)$", n)
+    if match:
+        return reply(select_paint_color(match.group(1).strip()))
+
+    # --- contexto da janela ativa -----------------------------------------
+    if re.search(r"\b(qual janela|janela ativa|janela no foco|esta no|esta no)\b", n):
+        return reply(active_window_info())
+
+    if re.search(r"\b(esta no paint|no paint esta)\b", n):
+        if is_window_active("Paint"):
+            return reply("Sim, o Paint está ativo agora.")
+        return reply("Não, o Paint não está na frente no momento.")
+
+    # --- OCR / reconhecimento de tela -------------------------------------
+    if re.search(r"\b(leia a tela|ler a tela|reconheca a tela|ocr|texto na tela)\b", n):
+        return reply(read_screen())
 
     # --- volume e mídia ---------------------------------------------------
     if re.search(r"\b(muta|mutar|silencia|silenciar|sem som)\b", n):
@@ -1329,6 +1838,12 @@ def selftest():
     checks.append(("folders", special_folder("downloads") is not None))
     checks.append(("settings", isinstance(settings(), dict)))
     checks.append(("windows", bool(user32) if os.name == "nt" else True))
+    # Testa posições nomeadas (salva e lê de volta)
+    checks.append(("mouse_pos", (lambda: (save_mouse_position("teste_pos", 100, 200) or True) and (get_mouse_position("teste_pos") == (100, 200)))()))
+    # Testa lista de posições (não vazio após salvar)
+    checks.append(("mouse_pos_list", list_mouse_positions().startswith("Posições salvas:")))
+    # Testa info de janela ativa (só verifica que não trava)
+    checks.append(("active_window", isinstance(active_window_info(), str)))
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(("OK  " if ok else "FAIL") + " " + name)
