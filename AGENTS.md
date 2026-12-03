@@ -73,6 +73,7 @@
 - TTS ativo: "voz: Microsoft Maria Desktop".
 - Overlay escondeu após a resposta (comportamento normal).
 - E2E aprovado: hotkey → pergunta → resposta + TTS funcionando ponta a ponta.
+- Solicitado: desenhar uma bola no Paint via Atticus. Fornecido script `desenhar_bola.ps1` (Temp\zyvo) + passo a passo manual. Atticus abre o Paint com "abre o paint", mas não desenha diretamente (sem automação de mouse integrada).
 
 ## Ambiente
 
