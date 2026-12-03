@@ -1008,6 +1008,20 @@ def open_site_in_chrome(url):
         return "Não consegui abrir o navegador com esse site."
 
 
+def search_google(query):
+    """Pesquisa qualquer coisa direto no Google via navegador."""
+    if not query:
+        return "Informe o que quero pesquisar."
+    query = query.strip()
+    url = "https://www.google.com/search?q=" + urllib.parse.quote(query)
+    try:
+        webbrowser.open(url)
+        return f"Pesquisando “{query}” no Google."
+    except Exception as exc:
+        log.warning("search_google falhou: %s", exc)
+        return "Não consegui fazer a pesquisa no Google."
+
+
 def _ocr_tsv(image_path):
     """Executa OCR com bounding boxes via tesseract CLI (formato TSV).
     Retorna lista de dicts com texto, confiança e coordenadas."""
@@ -1546,7 +1560,7 @@ HELP_TEXT = ("Posso abrir apps e sites, pesquisar na web, tirar print, bloquear 
              "• “desenhe uma bola no paint” · “desenhe uma linha de 100,100 para 400,300 no paint”\n"
              "• “desenhe um círculo em 400,300 com raio 60 no paint” · “qual janela está ativa”\n"
              "• “leia a tela” · “roda do mouse 5”. Automação web:\n"
-             "• “acessa o google no chrome” · “clica em pesquisar” · “pesquise no google”\n"
+             "• “acessa o google no chrome” · “pesquise o clima em São Paulo” · “clica em pesquisar”\n"
              "• “digite olá mundo”. Exemplos gerais:\n"
              "• “abre o chrome” · “pesquisa clima em São Paulo” · “volume 30”")
 
@@ -1812,6 +1826,14 @@ def handle(text, raw_original=None):
         return reply(read_screen())
 
     # --- automação web por voz --------------------------------------------
+    # "pesquise X" (pesquisa direta no Google) - deve vir ANTES de "pesquise no Y"
+    match = re.match(r"(?:pesquise|pesquisar|pesquisa)\b\s+(.+)$", n)
+    if match:
+        query = match.group(1).strip()
+        # Se tem "no/na/em" seguido de algo que parece domínio, é abrir site, não pesquisa
+        if not re.search(r"\b(?:no|na|em)\s+\S+\.\S+\s*$", query):
+            return reply(search_google(query))
+
     # "acessa o google no chrome", "abra exemplo.com no navegador", etc.
     match = re.match(r"(?:acessa|abrir|abra|acessar)\b\s*(?:o\s+|a\s+|um\s+|uma\s+)?(.+?)\s+(?:no chrome|no navegador|no google chrome)\s*$", n)
     if match:
@@ -1830,7 +1852,8 @@ def handle(text, raw_original=None):
     if match:
         return reply(click_text_on_screen(match.group(1).strip()))
 
-    match = re.match(r"(?:pesquise|pesquisar|pesquisa)\b.*\b(?:no|na|em)\s+(.+)$", n)
+    # "pesquise X no Y" - abre o site Y
+    match = re.match(r"(?:pesquise|pesquisar|pesquisa)\b.*\b(?:no|na|em)\s+(\S+\.\S+)\s*$", n)
     if match:
         site = match.group(1).strip()
         return reply(open_site_in_chrome(site))
@@ -2041,6 +2064,7 @@ def selftest():
     checks.append(("active_window", isinstance(active_window_info(), str)))
     # Testa open_site_in_chrome (não abre navegador de verdade, só verifica retorno)
     checks.append(("web_open", isinstance(open_site_in_chrome("example.com"), str)))
+    checks.append(("web_search", isinstance(search_google("clima sao paulo"), str)))
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(("OK  " if ok else "FAIL") + " " + name)

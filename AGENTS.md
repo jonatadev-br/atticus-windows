@@ -51,18 +51,16 @@
 
 ## Nova intenção: automação web por voz (2026-12-03, IMPLEMENTADA)
 
-- Implementado: comandos "acessa X no chrome", "abra X no navegador", "clica em [texto]", "pesquise no [site]", "digite [texto]".
-- `open_site_in_chrome(url)` — abre o navegador padrão (Chrome se for o default) na URL informada; adiciona ".com" e "https://" automaticamente se necessário.
-- `find_text_on_screen(text)` — OCR com bounding boxes via tesseract CLI TSV ou pytesseract, encontra coordenadas de texto na tela.
+- Implementado: comandos "acessa X no chrome", "abra X no navegador", "pesquise [qualquer coisa]" (pesquisa direta no Google), "clica em [texto]", "digite [texto]".
+- `open_site_in_chrome(url)` — abre navegador padrão na URL; adiciona ".com" e "https://" automaticamente.
+- `search_google(query)` — abre https://www.google.com/search?q=query para pesquisa direta.
+- `find_text_on_screen(text)` — OCR com bounding boxes via tesseract CLI TSV ou pytesseract.
 - `click_text_on_screen(text)` — OCR + clique no elemento encontrado.
-- `type_text(text)` — digita texto no campo com foco (pyautogui se disponível, senão SendInput fallback).
-- Comandos no `handle()`:
-  - "acessa [site] no chrome" / "abra [site] no navegador"
-  - "clica em [texto]" / "clique em [texto]"
-  - "pesquise [texto] no [site]"
-  - "digite [texto]"
-- Fallback: se OCR não encontrar o texto, pede para ensinar a posição ("salve esta posição como NOME" + "clique no NOME").
-- Validação: `python atticus_brain.py --selftest` = 11/11 OK; E2E "acessa o google no chrome" → `ask: 25 chars, 2769 ms, fonte=local, ok=True`; Chrome aberto com sucesso.
+- `type_text(text)` — digita texto no campo com foco.
+- Instalador `Instalar.ps1` instala Tesseract OCR automaticamente via winget (scope user) para OCR funcionar.
+- Selftest: 12/12 OK.
+- E2E: "acessa o google no chrome" → Chrome aberto, ok=True. "pesquise o clima em São Paulo" → pesquisa no Google, ok=True.
+- Pendente: `tests/test_brain.py` (testes unitários do cérebro Python).
 
 ## Automação de mouse (2026-12-03, PUBLICADO)
 

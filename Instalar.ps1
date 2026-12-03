@@ -4,11 +4,11 @@
 
 .DESCRIPTION
     Copia os arquivos publicados para %LOCALAPPDATA%\Atticus\App,
-    cria atalhos no Menu Iniciar e Área de Trabalho,
+    cria atalhos no Menu Iniciar e Area de Trabalho,
     e opcionalmente habilita inicialização automática com o Windows.
 
 .NOTES
-    Execute com PowerShell (não precisa de Admin).
+    Execute com PowerShell (nao precisa de Admin).
     Uso: .\Instalar.ps1 [-AutoStart] [-NoDesktopShortcut] [-NoStartMenuShortcut]
 #>
 
@@ -33,7 +33,7 @@ Write-Host ""
 
 # Verificar se existe build
 if (-not (Test-Path $srcDir)) {
-    Write-Error "Build não encontrado em $srcDir. Rode 'dotnet publish' primeiro."
+    Write-Error "Build nao encontrado em $srcDir. Rode 'dotnet publish' primeiro."
     exit 1
 }
 
@@ -55,20 +55,20 @@ if (-not $NoStartMenuShortcut) {
     $shortcut.TargetPath = Join-Path $installDir "Atticus.exe"
     $shortcut.WorkingDirectory = $installDir
     $shortcut.IconLocation = Join-Path $installDir "ui\AppIcon.ico"
-    $shortcut.Description = "Atticus — assistente local por voz e texto"
+    $shortcut.Description = "Atticus - assistente local por voz e texto"
     $shortcut.Save()
 }
 
-# Criar atalho na Área de Trabalho
+# Criar atalho na Area de Trabalho
 if (-not $NoDesktopShortcut) {
-    Write-Host "Criando atalho na Área de Trabalho..." -ForegroundColor Yellow
+    Write-Host "Criando atalho na Area de Trabalho..." -ForegroundColor Yellow
     $shortcutPath = Join-Path $desktopDir "Atticus.lnk"
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = Join-Path $installDir "Atticus.exe"
     $shortcut.WorkingDirectory = $installDir
     $shortcut.IconLocation = Join-Path $installDir "ui\AppIcon.ico"
-    $shortcut.Description = "Atticus — assistente local por voz e texto"
+    $shortcut.Description = "Atticus - assistente local por voz e texto"
     $shortcut.Save()
 }
 
@@ -80,13 +80,31 @@ if ($AutoStart) {
     Set-ItemProperty -Path $runKey -Name "Atticus" -Value "`"$exePath`"" -Force
     Write-Host "  Autostart ativado em $runKey"
 } else {
-    Write-Host "Autostart não ativado (use -AutoStart para habilitar)." -ForegroundColor Gray
+    Write-Host "Autostart nao ativado (use -AutoStart para habilitar)." -ForegroundColor Gray
+}
+
+# Instalar Tesseract OCR (necessário para ler texto na tela e clicar em elementos)
+Write-Host ""
+Write-Host "Verificando o Tesseract OCR (para leitura de tela e clique em elementos)..." -ForegroundColor Yellow
+$tesseractPath = Get-Command "tesseract" -ErrorAction SilentlyContinue
+if (-not $tesseractPath) {
+    Write-Host "Tesseract nao encontrado. Instalando via winget (pode pedir confirmacao)..." -ForegroundColor Yellow
+    & winget install "UB-Mannheim.TesseractOCR" --scope user --accept-package-agreements --accept-source-agreements 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Tesseract OCR instalado com sucesso." -ForegroundColor Green
+    } else {
+        Write-Host "Nao foi possivel instalar o Tesseract automaticamente. Instale manualmente em:" -ForegroundColor Yellow
+        Write-Host "  https://github.com/UB-Mannheim/tesseract/wiki" -ForegroundColor Gray
+        Write-Host "  (O Atticus funciona, mas nao consegue clicar em elementos por texto na tela sem o Tesseract.)" -ForegroundColor Gray
+    }
+} else {
+    Write-Host "Tesseract OCR ja esta instalado." -ForegroundColor Green
 }
 
 Write-Host ""
-Write-Host "=== Instalação concluída ===" -ForegroundColor Green
+Write-Host "=== Instalacao concluída ===" -ForegroundColor Green
 Write-Host "Executável: $installDir\Atticus.exe"
-Write-Host "Atalho global: Ctrl+Alt+Espaço"
+Write-Host "Atalho global: Ctrl+Alt+Espaco"
 Write-Host "Dados/Logs: $env:LOCALAPPDATA\Atticus\"
 Write-Host ""
 Write-Host "Para desinstalar, remova a pasta $installDir e os atalhos criados."
