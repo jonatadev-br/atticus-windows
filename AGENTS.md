@@ -49,6 +49,21 @@
 
 - O usuário quer "melhorar totalmente a inteligência do mouse" do Atticus — vai além de comandos fixos de coordenadas. Isso significa: controle mais natural, nomes de posições de tela, macros/sequências, desenho avançado, interação com elementos de apps específicos.
 
+## Nova intenção: automação web por voz (2026-12-03, IMPLEMENTADA)
+
+- Implementado: comandos "acessa X no chrome", "abra X no navegador", "clica em [texto]", "pesquise no [site]", "digite [texto]".
+- `open_site_in_chrome(url)` — abre o navegador padrão (Chrome se for o default) na URL informada; adiciona ".com" e "https://" automaticamente se necessário.
+- `find_text_on_screen(text)` — OCR com bounding boxes via tesseract CLI TSV ou pytesseract, encontra coordenadas de texto na tela.
+- `click_text_on_screen(text)` — OCR + clique no elemento encontrado.
+- `type_text(text)` — digita texto no campo com foco (pyautogui se disponível, senão SendInput fallback).
+- Comandos no `handle()`:
+  - "acessa [site] no chrome" / "abra [site] no navegador"
+  - "clica em [texto]" / "clique em [texto]"
+  - "pesquise [texto] no [site]"
+  - "digite [texto]"
+- Fallback: se OCR não encontrar o texto, pede para ensinar a posição ("salve esta posição como NOME" + "clique no NOME").
+- Validação: `python atticus_brain.py --selftest` = 11/11 OK; E2E "acessa o google no chrome" → `ask: 25 chars, 2769 ms, fonte=local, ok=True`; Chrome aberto com sucesso.
+
 ## Automação de mouse (2026-12-03, PUBLICADO)
 
 - Novas funções em `atticus_brain.py` via ctypes `SendInput` (user32.dll):

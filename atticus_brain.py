@@ -988,6 +988,171 @@ def read_screen():
 
 
 # --------------------------------------------------------------------------
+# Automação web por voz — abrir site no Chrome e clicar em elementos
+# --------------------------------------------------------------------------
+
+def open_site_in_chrome(url):
+    """Abre o Chrome (ou navegador padrão) em uma URL específica."""
+    if not url:
+        return "Informe o site que quero abrir."
+    url = url.strip()
+    if not url.startswith(("http://", "https://")):
+        if "." not in url:
+            url = url + ".com"
+        url = "https://" + url
+    try:
+        webbrowser.open(url)
+        return f"Abrindo {url} no navegador."
+    except Exception as exc:
+        log.warning("open_site_in_chrome falhou: %s", exc)
+        return "Não consegui abrir o navegador com esse site."
+
+
+def _ocr_tsv(image_path):
+    """Executa OCR com bounding boxes via tesseract CLI (formato TSV).
+    Retorna lista de dicts com texto, confiança e coordenadas."""
+    try:
+        out = subprocess.run(
+            ["tesseract", image_path, "stdout", "-l", "por", "tsv"],
+            capture_output=True, text=True, timeout=30,
+            creationflags=0x08000000)
+        if out.returncode != 0 or not out.stdout.strip():
+            return None
+        lines = out.stdout.strip().split("\n")
+        if len(lines) < 2:
+            return None
+        header = lines[0].split("\t")
+        results = []
+        for line in lines[1:]:
+            fields = line.split("\t")
+            if len(fields) < 12:
+                continue
+            try:
+                text = fields[11]
+                conf = float(fields[10])
+                left = int(fields[6])
+                top = int(fields[7])
+                width = int(fields[8])
+                height = int(fields[9])
+                if text.strip() and conf > 30:
+                    results.append({
+                        "text": text,
+                        "conf": conf,
+                        "left": left,
+                        "top": top,
+                        "width": width,
+                        "height": height,
+                        "center_x": left + width // 2,
+                        "center_y": top + height // 2,
+                    })
+            except (ValueError, IndexError):
+                continue
+        return results
+    except Exception:
+        return None
+
+
+def _ocr_pytesseract(image_path):
+    """OCR com pytesseract (Python) se estiver instalado."""
+    try:
+        import pytesseract
+        from PIL import Image
+        data = pytesseract.image_to_data(
+            Image.open(image_path), lang="por",
+            config="--psm 11", output_type=pytesseract.Output.DICT)
+        results = []
+        for i in range(len(data["text"])):
+            text = data["text"][i]
+            conf = float(data["conf"][i])
+            if text.strip() and conf > 30:
+                results.append({
+                    "text": text,
+                    "conf": conf,
+                    "left": int(data["left"][i]),
+                    "top": int(data["top"][i]),
+                    "width": int(data["width"][i]),
+                    "height": int(data["height"][i]),
+                    "center_x": int(data["left"][i]) + int(data["width"][i]) // 2,
+                    "center_y": int(data["top"][i]) + int(data["height"][i]) // 2,
+                })
+        return results
+    except Exception:
+        return None
+
+
+def find_text_on_screen(text):
+    """Procura um texto na tela via OCR e retorna (center_x, center_y, texto_encontrado, confianca)."""
+    path = capture_screen()
+    if not path:
+        return None
+    results = _ocr_tsv(path) or _ocr_pytesseract(path)
+    if not results:
+        return None
+    text_lower = text.lower()
+    best = None
+    for r in results:
+        if text_lower in r["text"].lower():
+            if best is None or r["conf"] > best["conf"]:
+                best = r
+    if best:
+        return (best["center_x"], best["center_y"], best["text"], best["conf"])
+    return None
+
+
+def click_text_on_screen(text, button="left"):
+    """Encontra um texto na tela via OCR e clica nele."""
+    if not mouse_click:
+        return "Automação de mouse não disponível neste sistema."
+    result = find_text_on_screen(text)
+    if not result:
+        return (f"Não encontrei “{text}” na tela automaticamente (OCR). "
+                f"Ensine a posição com “salve esta posição como {text}” e depois “clique no {text}”.")
+    x, y, found_text, conf = result
+    return mouse_click(x, y, button, 1) + f" (encontrei “{found_text}”, confiança {conf:.0f}%)."
+
+
+def type_text(text):
+    """Digita texto no campo atualmente com foco (usa pyautogui se disponível, senão SendInput)."""
+    if not text:
+        return "Informe o texto que quero digitar."
+    try:
+        import pyautogui
+        pyautogui.write(text)
+        return f"Digitei: “{text}”."
+    except Exception:
+        pass
+    # Fallback: enviar caractere por caractere via SendInput (sem suporte a acentos complexos)
+    if not user32:
+        return "Não consegui digitar (sem pyautogui nem API de teclado)."
+    MAP = {
+        "a": 0x41, "b": 0x42, "c": 0x43, "d": 0x44, "e": 0x45, "f": 0x46,
+        "g": 0x47, "h": 0x48, "i": 0x49, "j": 0x4A, "k": 0x4B, "l": 0x4C,
+        "m": 0x4D, "n": 0x4E, "o": 0x4F, "p": 0x50, "q": 0x51, "r": 0x52,
+        "s": 0x53, "t": 0x54, "u": 0x55, "v": 0x56, "w": 0x57, "x": 0x58,
+        "y": 0x59, "z": 0x5A, "0": 0x30, "1": 0x31, "2": 0x32, "3": 0x33,
+        "4": 0x34, "5": 0x35, "6": 0x36, "7": 0x37, "8": 0x38, "9": 0x39,
+        " ": 0x20, "\n": 0x0D, "\t": 0x09, ".": 0xBE, ",": 0xBC,
+    }
+    inputs = []
+    for ch in text.lower():
+        vk = MAP.get(ch)
+        if vk is None:
+            continue
+        inp_down = _INPUT()
+        inp_down.type = 1  # INPUT_KEYBOARD
+        inp_down._union.ki = _KEYBDINPUT(vk, 0, 0, 0, None)
+        inp_up = _INPUT()
+        inp_up.type = 1
+        inp_up._union.ki = _KEYBDINPUT(vk, 0, 0x0002, 0, None)  # KEYEVENTF_KEYUP
+        inputs.append(inp_down)
+        inputs.append(inp_up)
+    if inputs:
+        _send_input(*inputs)
+        return f"Digitei: “{text}”."
+    return "Não consegui digitar esse texto."
+
+
+# --------------------------------------------------------------------------
 # Aplicativos
 # --------------------------------------------------------------------------
 
@@ -1380,7 +1545,9 @@ HELP_TEXT = ("Posso abrir apps e sites, pesquisar na web, tirar print, bloquear 
              "• “salve esta posição como botao fechar” · “clique no botao fechar” · “posição do mouse”\n"
              "• “desenhe uma bola no paint” · “desenhe uma linha de 100,100 para 400,300 no paint”\n"
              "• “desenhe um círculo em 400,300 com raio 60 no paint” · “qual janela está ativa”\n"
-             "• “leia a tela” · “roda do mouse 5”. Exemplos gerais:\n"
+             "• “leia a tela” · “roda do mouse 5”. Automação web:\n"
+             "• “acessa o google no chrome” · “clica em pesquisar” · “pesquise no google”\n"
+             "• “digite olá mundo”. Exemplos gerais:\n"
              "• “abre o chrome” · “pesquisa clima em São Paulo” · “volume 30”")
 
 MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
@@ -1644,6 +1811,34 @@ def handle(text, raw_original=None):
     if re.search(r"\b(leia a tela|ler a tela|reconheca a tela|ocr|texto na tela)\b", n):
         return reply(read_screen())
 
+    # --- automação web por voz --------------------------------------------
+    # "acessa o google no chrome", "abra exemplo.com no navegador", etc.
+    match = re.match(r"(?:acessa|abrir|abra|acessar)\b\s*(?:o\s+|a\s+|um\s+|uma\s+)?(.+?)\s+(?:no chrome|no navegador|no google chrome)\s*$", n)
+    if match:
+        site = match.group(1).strip()
+        return reply(open_site_in_chrome(site))
+
+    # "acessa exemplo.com" (sem "no chrome")
+    match = re.match(r"(?:acessa|abrir|abra|acessar)\b\s+(.+)$", n)
+    if match:
+        site = match.group(1).strip()
+        if re.search(r"\b(?:no chrome|no navegador|no google chrome)\b", site):
+            return reply("Informe o endereço do site. Exemplo: “acessa o google no chrome”.")
+        return reply(open_site_in_chrome(site))
+
+    match = re.match(r"(?:clique|clicar|clica)\b.*\b(?:em|no|na)\s+(.+)$", n)
+    if match:
+        return reply(click_text_on_screen(match.group(1).strip()))
+
+    match = re.match(r"(?:pesquise|pesquisar|pesquisa)\b.*\b(?:no|na|em)\s+(.+)$", n)
+    if match:
+        site = match.group(1).strip()
+        return reply(open_site_in_chrome(site))
+
+    match = re.match(r"(?:digite|digitar|escreva|escrever)\b\s*(.+)$", n)
+    if match:
+        return reply(type_text(match.group(1).strip()))
+
     # --- volume e mídia ---------------------------------------------------
     if re.search(r"\b(muta|mutar|silencia|silenciar|sem som)\b", n):
         key(VK_VOLUME_MUTE)
@@ -1844,6 +2039,8 @@ def selftest():
     checks.append(("mouse_pos_list", list_mouse_positions().startswith("Posições salvas:")))
     # Testa info de janela ativa (só verifica que não trava)
     checks.append(("active_window", isinstance(active_window_info(), str)))
+    # Testa open_site_in_chrome (não abre navegador de verdade, só verifica retorno)
+    checks.append(("web_open", isinstance(open_site_in_chrome("example.com"), str)))
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(("OK  " if ok else "FAIL") + " " + name)
