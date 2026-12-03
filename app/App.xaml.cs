@@ -307,7 +307,7 @@ public partial class App : Application
 
     private async void HandleMic()
     {
-        if (!_speech.HasRecognizer)
+        if (!SpeechService.HasRecognizer)
         {
             _overlay?.Toast("Voz não instalada. Ative em Configurações › Hora e Idioma › Fala e tente de novo.");
             return;

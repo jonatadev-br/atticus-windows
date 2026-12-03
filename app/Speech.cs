@@ -10,7 +10,7 @@ namespace Atticus.App;
 /// Voz do Atticus no Windows: fala respostas (SAPI) e, quando o Windows tem um
 /// pacote de idioma de FALA instalado, ouve uma frase do microfone.
 /// </summary>
-internal sealed class SpeechService : IDisposable
+public sealed class SpeechService : IDisposable
 {
     private readonly object _gate = new();
     private SpeechSynthesizer? _synth;
